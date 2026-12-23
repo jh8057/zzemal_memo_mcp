@@ -6,7 +6,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { createHttpServer } from '../src/http.js';
 import { MemoStore } from '../src/memo-store.js';
-import { connectTestRedis } from './helpers.js';
+import { connectTestRedis, randomCipher } from './helpers.js';
 
 let db: Awaited<ReturnType<typeof connectTestRedis>>;
 let http: Server;
@@ -15,7 +15,7 @@ let client: Client;
 
 beforeEach(async () => {
   db = await connectTestRedis();
-  http = createHttpServer(new MemoStore(db.redis, { prefix: db.prefix }));
+  http = createHttpServer(new MemoStore(db.redis, randomCipher(), { prefix: db.prefix }));
   http.listen(0, '127.0.0.1');
   await once(http, 'listening');
   port = (http.address() as AddressInfo).port;
@@ -49,14 +49,30 @@ test('exposes the four memo tools', async () => {
 
 test('saves, lists, reads and deletes a memo', async () => {
   const content = '가'.repeat(199) + '🥛끝';
-  const { id, createdAt } = JSON.parse((await call('memo_save', { content })).text);
+  const { id, createdAt } = JSON.parse((await call('memo_save', { content, tags: ['장보기'] })).text);
 
   expect(JSON.parse((await call('memo_list', {})).text)).toEqual({
-    memos: [{ id, createdAt, preview: '가'.repeat(199) + '🥛', truncated: true }],
+    memos: [{ id, createdAt, tags: ['장보기'], preview: '가'.repeat(199) + '🥛', truncated: true }],
   });
-  expect(JSON.parse((await call('memo_read', { id })).text)).toEqual({ id, content, createdAt });
+  expect(JSON.parse((await call('memo_read', { id })).text)).toEqual({
+    id,
+    content,
+    tags: ['장보기'],
+    createdAt,
+  });
   expect(JSON.parse((await call('memo_delete', { id })).text)).toEqual({ id, deleted: true });
   expect((await call('memo_read', { id })).isError).toBe(true);
+});
+
+test('lists only the memos with the given tag', async () => {
+  const { id } = JSON.parse((await call('memo_save', { content: 'a', tags: ['work'] })).text);
+  await call('memo_save', { content: 'b' });
+
+  const ids = async (args: Record<string, unknown>) =>
+    JSON.parse((await call('memo_list', args)).text).memos.map((memo: { id: string }) => memo.id);
+  expect(await ids({ tag: 'work' })).toEqual([id]);
+  expect(await ids({ tag: 'wor' })).toEqual([]);
+  expect(await ids({})).toHaveLength(2);
 });
 
 test('reports unknown memos and invalid input as tool errors', async () => {
@@ -65,7 +81,9 @@ test('reports unknown memos and invalid input as tool errors', async () => {
   expect((await call('memo_delete', { id })).isError).toBe(true);
   expect((await call('memo_read', { id: 'nope' })).isError).toBe(true);
   expect((await call('memo_save', { content: ' \n' })).isError).toBe(true);
+  expect((await call('memo_save', { content: 'a', tags: [' '] })).isError).toBe(true);
   expect((await call('memo_list', { limit: 0 })).isError).toBe(true);
+  expect((await call('memo_list', { tag: '' })).isError).toBe(true);
   expect(await db.keys()).toEqual([]);
 });
 
