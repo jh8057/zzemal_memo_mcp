@@ -7,6 +7,8 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/index.js",
     "api-key": "tsx src/commands/api-key.ts",
+    "backup": "tsx src/commands/backup.ts",
+    "restore": "tsx src/commands/restore.ts",
     "typecheck": "tsc"
   },
   "repository": {

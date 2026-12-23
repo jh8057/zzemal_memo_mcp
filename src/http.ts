@@ -1,4 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import {
   localhostHostValidation,
   localhostOriginValidation,
@@ -6,10 +8,14 @@ import {
 } from '@modelcontextprotocol/node';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import type { ApiKeys } from './api-keys.js';
+import { backupLines } from './backup-format.js';
 import { createMemoServer } from './mcp-server.js';
 import type { MemoStore } from './memo-store.js';
 
-/** Stateless MCP endpoint at /mcp. Every request needs an API key and gets a fresh MCP server. */
+/**
+ * /mcp is a stateless MCP endpoint: every request gets a fresh MCP server.
+ * /backup returns every memo, still encrypted. Both need an API key.
+ */
 export function createHttpServer(store: MemoStore, apiKeys: ApiKeys): Server {
   const handleMcp = toNodeHandler(createMcpHandler(() => createMemoServer(store)));
   // Without these, a web page could reach the local server through DNS rebinding.
@@ -18,11 +24,22 @@ export function createHttpServer(store: MemoStore, apiKeys: ApiKeys): Server {
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     if (!validateHost(req, res) || !validateOrigin(req, res)) return;
-    if (req.url?.split('?')[0] !== '/mcp') {
+    const path = req.url?.split('?')[0];
+    if (path !== '/mcp' && path !== '/backup') {
       res.writeHead(404).end();
       return;
     }
-    if (await authorize(apiKeys, req, res)) await handleMcp(req, res);
+    if (!(await authorize(apiKeys, req, res))) return;
+    if (path === '/mcp') {
+      await handleMcp(req, res);
+    } else if (req.method !== 'GET') {
+      res.writeHead(405, { Allow: 'GET' }).end();
+    } else {
+      res.setHeader('Content-Type', 'application/x-ndjson');
+      res.setHeader('Cache-Control', 'no-store');
+      // On failure this drops the connection, so a partial backup never looks finished.
+      await pipeline(Readable.from(backupLines(store.exportRecords())), res);
+    }
   }
 
   return createServer((req, res) => {

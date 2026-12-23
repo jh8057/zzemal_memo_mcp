@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { ApiKeys } from '../src/api-keys.js';
+import { parseBackup } from '../src/backup-format.js';
 import { createHttpServer } from '../src/http.js';
 import { MemoStore } from '../src/memo-store.js';
 import { createRedis } from '../src/redis.js';
@@ -156,4 +157,19 @@ test('answers 503 when Redis is unavailable', async () => {
   });
   broken.close();
   expect(res.status).toBe(503);
+});
+
+test('exports a backup only to API key holders, and only with GET', async () => {
+  await call('memo_save', { content: 'plaintext-marker', tags: ['tag-marker'] });
+  const url = `http://127.0.0.1:${port}/backup`;
+  const headers = { authorization: `Bearer ${apiKey}` };
+
+  expect((await fetch(url)).status).toBe(401);
+  expect((await fetch(url, { method: 'POST', headers })).status).toBe(405);
+  const res = await fetch(url, { headers });
+  expect(res.status).toBe(200);
+  expect(res.headers.get('content-type')).toBe('application/x-ndjson');
+  const text = await res.text();
+  expect(parseBackup(text)).toHaveLength(1);
+  expect(text).not.toContain('marker');
 });

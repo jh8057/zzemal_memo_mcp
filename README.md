@@ -47,6 +47,47 @@ MCP 클라이언트는 도구를 한 번 부를 때 HTTP 요청을 여러 번 �
 태그 검색에는 암호화 키에서 파생한 키로 만든 HMAC-SHA256 해시를 씁니다. 대소문자까지 정확히 같은 태그만 찾습니다.
 메모 id, 저장 시각, 키 버전, 태그 해시는 암호화하지 않습니다.
 
+## 백업과 복원
+
+`GET /backup`은 모든 메모를 암호문 그대로 내보냅니다. MCP와 같은 API 키를 씁니다.
+백업에는 암호화 키와 API 키가 들어 있지 않습니다. 복원하려면 `MEMO_ENCRYPTION_KEY`가 꼭 필요하니 백업과 다른 곳에 따로 보관하세요.
+
+### 맥미니에서 매일 백업하기
+
+1. 저장소를 받은 폴더에서 `npm ci && npm run build`를 실행합니다.
+2. 백업용 API 키를 만들고(`npm run api-key -- create mac-mini-backup`), 같은 폴더에 `.env.backup` 파일을 만들어 `chmod 600 .env.backup`으로 잠급니다.
+
+   ```sh
+   MEMO_SERVER_URL=   # 서버 주소. 이 컴퓨터가 아니면 https여야 합니다
+   MEMO_API_KEY=
+   ```
+
+3. 한 번 직접 실행해 봅니다.
+
+   ```sh
+   node --env-file=.env.backup dist/commands/backup.js ~/memo-backups
+   ```
+
+4. [scripts/com.zzemal.memo-backup.plist](scripts/com.zzemal.memo-backup.plist)를 `~/Library/LaunchAgents/`에 복사하고, `/Users/YOU`와 node 경로(`which node`)를 고친 뒤 등록합니다. 매일 04:30에 실행되고, 그때 잠자고 있었으면 깨어난 뒤 실행됩니다.
+
+   ```sh
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.zzemal.memo-backup.plist
+   launchctl kickstart gui/$(id -u)/com.zzemal.memo-backup   # 지금 한 번 실행
+   ```
+
+실행할 때마다 `memos-<UTC 시각>.ndjson` 파일이 새로 생기고, 끝까지 받은 백업만 저장합니다. 오래된 파일은 자동으로 지우지 않습니다.
+결과는 `~/Library/Logs/memo-backup.log`에 남습니다.
+
+### 복원하기
+
+```sh
+# REDIS_URL과, 백업할 때 쓰던 MEMO_ENCRYPTION_KEY를 설정한 뒤 실행합니다
+npm run restore -- ~/memo-backups/memos-20260101T000000000Z.ndjson
+```
+
+파일이 온전한지, 지금 키로 모든 메모를 풀 수 있는지 먼저 확인하고 하나라도 문제가 있으면 아무것도 쓰지 않습니다.
+이미 있는 메모는 건너뛰므로 다시 실행해도 됩니다. 백업한 뒤에 지운 메모는 다시 살아납니다. API 키는 새로 만들어야 합니다.
+
 ## 도구
 
 | 도구 | 하는 일 |
