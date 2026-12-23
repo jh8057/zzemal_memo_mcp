@@ -3,8 +3,7 @@
 Claude, ChatGPT, Gemini, Claude Code가 같은 기억을 쓰는 개인용 공용 메모장 MCP 서버입니다.
 할 일과 설계 원칙은 [BACKLOG.md](BACKLOG.md)에 있습니다.
 
-> 아직 인증(4번)이 없습니다. 그래서 서버는 이 컴퓨터(`127.0.0.1`)에서만 접속을 받습니다.
-> 이 항목이 끝나기 전에는 외부에 공개하지 마세요.
+> 아직 배포 설정(7번)이 없습니다. 그래서 서버는 이 컴퓨터(`127.0.0.1`)에서만 접속을 받습니다.
 
 ## 개발
 
@@ -14,6 +13,7 @@ Node.js 22.12 이상과 Redis가 필요합니다.
 npm ci
 docker run --rm -d -p 127.0.0.1:6379:6379 redis:7-alpine
 export MEMO_ENCRYPTION_KEY="1:$(openssl rand -base64 32)"   # 처음 한 번만 만들고 비밀 저장소에 보관합니다
+npm run api-key -- create my-laptop   # 접속에 쓸 API 키를 만듭니다
 npm run dev        # http://127.0.0.1:3000/mcp
 npm run typecheck
 npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나면 그 키만 지웁니다
@@ -24,6 +24,21 @@ npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나�
 | `REDIS_URL` | `redis://127.0.0.1:6379` |
 | `PORT` | `3000` |
 | `MEMO_ENCRYPTION_KEY` | 없음(필수). `<키 버전>:<32바이트 키의 base64>` |
+| `RATE_LIMIT_PER_MINUTE` | `120`. API 키마다 1분에 받는 HTTP 요청 수 |
+
+## API 키
+
+모든 요청에 `Authorization: Bearer <API 키>` 헤더가 필요합니다. AI마다 키를 따로 만들면 하나만 골라 폐기할 수 있습니다.
+
+```sh
+npm run api-key -- create claude-code   # 키를 한 번만 보여 줍니다
+npm run api-key -- list                 # 이름과 만든 시각
+npm run api-key -- revoke claude-code   # 다음 요청부터 막힙니다
+```
+
+이 명령은 `REDIS_URL`의 Redis에 바로 연결합니다. Redis에는 키의 SHA-256 해시만 저장하므로 잃어버린 키는 다시 볼 수 없습니다.
+키가 없거나 틀리면 401, 1분 요청 수를 넘기면 429와 `Retry-After`를 돌려줍니다.
+MCP 클라이언트는 도구를 한 번 부를 때 HTTP 요청을 여러 번 보낼 수 있습니다.
 
 ## 암호화
 
