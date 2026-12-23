@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { parseEncryptionKey } from '../src/memo-cipher.js';
 import { randomCipher } from './helpers.js';
@@ -54,4 +54,13 @@ test('rejects a missing or malformed key without printing it', () => {
     expect(message).not.toContain(key);
     expect(message).not.toContain(short);
   }
+});
+
+test('hashes a tag the same way every time, but only with the same key', () => {
+  const cipher = randomCipher();
+
+  expect(cipher.hashTag('work')).toBe(cipher.hashTag('work'));
+  expect(cipher.hashTag('work')).not.toBe(cipher.hashTag('Work'));
+  expect(cipher.hashTag('work')).not.toBe(randomCipher().hashTag('work'));
+  expect(cipher.hashTag('work')).not.toBe(createHash('sha256').update('work').digest('hex'));
 });

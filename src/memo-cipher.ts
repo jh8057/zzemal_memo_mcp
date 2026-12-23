@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from 'node:crypto';
 
 const ALGORITHM = 'aes-256-gcm';
 const KEY_BYTES = 32;
@@ -15,11 +15,18 @@ export interface Encrypted {
 export class MemoCipher {
   readonly #keyVersion: number;
   readonly #key: Buffer;
+  readonly #tagKey: Buffer;
 
   constructor(keyVersion: number, key: Buffer) {
     if (key.length !== KEY_BYTES) throw new Error(`encryption key must be ${KEY_BYTES} bytes`);
     this.#keyVersion = keyVersion;
     this.#key = key;
+    this.#tagKey = Buffer.from(hkdfSync('sha256', key, '', 'zzemal-memo tag hash', KEY_BYTES));
+  }
+
+  /** Keyed, because a plain hash of a short tag could be guessed from a word list. */
+  hashTag(tag: string): string {
+    return createHmac('sha256', this.#tagKey).update(tag).digest('hex');
   }
 
   /** The memo id is authenticated too, so ciphertext copied onto another memo does not decrypt. */
