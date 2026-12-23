@@ -1,15 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, test } from 'vitest';
+import type { MemoCipher } from '../src/memo-cipher.js';
 import { MemoStore } from '../src/memo-store.js';
-import { connectTestRedis } from './helpers.js';
+import { connectTestRedis, randomCipher } from './helpers.js';
 
 let db: Awaited<ReturnType<typeof connectTestRedis>>;
+let cipher: MemoCipher;
 let store: MemoStore;
 
 beforeEach(async () => {
   db = await connectTestRedis();
   let time = Date.parse('2026-01-01T00:00:00Z');
-  store = new MemoStore(db.redis, { prefix: db.prefix, now: () => new Date((time += 1000)) });
+  cipher = randomCipher();
+  store = new MemoStore(db.redis, cipher, { prefix: db.prefix, now: () => new Date((time += 1000)) });
 });
 
 afterEach(() => db.close());
@@ -47,4 +50,28 @@ test('delete removes only that memo and leaves no keys behind', async () => {
 
   await store.delete(kept.id);
   expect(await db.keys()).toEqual([]);
+});
+
+test('stores only ciphertext and the key version in Redis', async () => {
+  const content = 'plaintext-marker 비밀 메모';
+  const { id } = await store.save(content);
+
+  const dump = await db.dump();
+  expect(dump).toContain(id);
+  expect(dump).not.toContain('plaintext-marker');
+  expect(dump).not.toContain('비밀');
+
+  const fields = await db.redis.hGetAll(`${db.prefix}memo:${id}`);
+  expect(Object.keys(fields).sort()).toEqual(['createdAt', 'data', 'keyVersion']);
+  expect(fields.keyVersion).toBe('1');
+  expect(Buffer.from(fields.data!, 'base64').includes('plaintext-marker')).toBe(false);
+});
+
+test('refuses to read memos saved with another key', async () => {
+  const { id } = await store.save('secret');
+  const wrongKey = new MemoStore(db.redis, randomCipher(1), { prefix: db.prefix });
+  const newVersion = new MemoStore(db.redis, randomCipher(2), { prefix: db.prefix });
+
+  await expect(wrongKey.read(id)).rejects.toThrow('could not be decrypted');
+  await expect(newVersion.read(id)).rejects.toThrow('needs encryption key version 1');
 });

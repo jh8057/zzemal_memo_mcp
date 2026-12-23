@@ -6,7 +6,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { createHttpServer } from '../src/http.js';
 import { MemoStore } from '../src/memo-store.js';
-import { connectTestRedis } from './helpers.js';
+import { connectTestRedis, randomCipher } from './helpers.js';
 
 let db: Awaited<ReturnType<typeof connectTestRedis>>;
 let http: Server;
@@ -15,7 +15,7 @@ let client: Client;
 
 beforeEach(async () => {
   db = await connectTestRedis();
-  http = createHttpServer(new MemoStore(db.redis, { prefix: db.prefix }));
+  http = createHttpServer(new MemoStore(db.redis, randomCipher(), { prefix: db.prefix }));
   http.listen(0, '127.0.0.1');
   await once(http, 'listening');
   port = (http.address() as AddressInfo).port;

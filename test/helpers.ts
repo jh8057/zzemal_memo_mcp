@@ -1,5 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { MemoCipher } from '../src/memo-cipher.js';
 import { createRedis, type Redis } from '../src/redis.js';
+
+/** A cipher with a random key, so no key is ever written in the tests. */
+export function randomCipher(keyVersion = 1) {
+  return new MemoCipher(keyVersion, randomBytes(32));
+}
 
 /** Connects to a real Redis. Each call gets its own key prefix, and close() removes only those keys. */
 export async function connectTestRedis() {
@@ -13,11 +19,23 @@ export async function connectTestRedis() {
     return found;
   };
 
+  /** Every key name and value as readable text, to check what Redis can see. */
+  const dump = async () => {
+    const lines: string[] = [];
+    for (const key of await keys()) {
+      const type = await redis.type(key);
+      if (type === 'hash') lines.push(key, JSON.stringify(await redis.hGetAll(key)));
+      else if (type === 'zset') lines.push(key, JSON.stringify(await redis.zRange(key, 0, -1)));
+      else throw new Error(`dump() does not know Redis type ${type}`);
+    }
+    return lines.join('\n');
+  };
+
   const close = async () => {
     const leftover = await keys();
     if (leftover.length > 0) await redis.del(leftover);
     await redis.close();
   };
 
-  return { redis, prefix, keys, close };
+  return { redis, prefix, keys, dump, close };
 }
