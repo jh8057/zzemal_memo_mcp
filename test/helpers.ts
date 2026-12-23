@@ -26,6 +26,7 @@ export async function connectTestRedis() {
       const type = await redis.type(key);
       if (type === 'hash') lines.push(key, JSON.stringify(await redis.hGetAll(key)));
       else if (type === 'zset') lines.push(key, JSON.stringify(await redis.zRange(key, 0, -1)));
+      else if (type === 'string') lines.push(key, (await redis.get(key)) ?? '');
       else throw new Error(`dump() does not know Redis type ${type}`);
     }
     return lines.join('\n');
