@@ -6,9 +6,10 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { ApiKeys } from '../src/api-keys.js';
 import { parseBackup } from '../src/backup-format.js';
-import { createHttpServer } from '../src/http.js';
+import { createHttpServer, parsePublicHost } from '../src/http.js';
 import { MemoStore } from '../src/memo-store.js';
 import { createRedis } from '../src/redis.js';
+import { UsageLog } from '../src/usage-log.js';
 import { connectTestRedis, randomCipher } from './helpers.js';
 
 let db: Awaited<ReturnType<typeof connectTestRedis>>;
@@ -17,12 +18,15 @@ let port: number;
 let client: Client;
 let apiKeys: ApiKeys;
 let apiKey: string;
+let usage: UsageLog;
 
 beforeEach(async () => {
   db = await connectTestRedis();
   apiKeys = new ApiKeys(db.redis, { prefix: db.prefix, requestsPerMinute: 20 });
   apiKey = await apiKeys.create('test');
-  http = createHttpServer(new MemoStore(db.redis, randomCipher(), { prefix: db.prefix }), apiKeys);
+  usage = new UsageLog(db.redis, { prefix: db.prefix });
+  const store = new MemoStore(db.redis, randomCipher(), { prefix: db.prefix });
+  http = createHttpServer(store, apiKeys, usage);
   http.listen(0, '127.0.0.1');
   await once(http, 'listening');
   port = (http.address() as AddressInfo).port;
@@ -98,16 +102,55 @@ test('reports unknown memos and invalid input as tool errors', async () => {
   expect((await db.keys()).filter((key) => key.includes(':memo'))).toEqual([]);
 });
 
+async function status(path: string, headers: Record<string, string>, toPort = port) {
+  const req = request({ host: '127.0.0.1', port: toPort, path, method: 'POST', headers }).end();
+  const [res] = await once(req, 'response');
+  res.resume();
+  return res.statusCode;
+}
+
 test('rejects foreign Host and Origin headers and unknown paths', async () => {
-  const status = async (path: string, headers: Record<string, string>) => {
-    const req = request({ host: '127.0.0.1', port, path, method: 'POST', headers }).end();
-    const [res] = await once(req, 'response');
-    res.resume();
-    return res.statusCode;
-  };
   expect(await status('/mcp', { host: 'evil.example' })).toBe(403);
   expect(await status('/mcp', { origin: 'https://evil.example' })).toBe(403);
   expect(await status('/', {})).toBe(404);
+});
+
+test('accepts its public hostname, but no other, and still asks for an API key', async () => {
+  const store = new MemoStore(db.redis, randomCipher(), { prefix: db.prefix });
+  const deployed = createHttpServer(store, apiKeys, usage, { publicHost: 'memo.example' });
+  deployed.listen(0, '127.0.0.1');
+  await once(deployed, 'listening');
+  const { port: publicPort } = deployed.address() as AddressInfo;
+  const check = (headers: Record<string, string>) => status('/mcp', headers, publicPort);
+
+  expect(await check({ host: 'memo.example' })).toBe(401);
+  expect(await check({ host: 'memo.example', origin: 'https://memo.example' })).toBe(401);
+  expect(await check({ host: 'evil.example' })).toBe(403);
+  expect(await check({ host: 'memo.example', origin: 'https://evil.example' })).toBe(403);
+  deployed.close();
+});
+
+test('answers the health check without an API key, a known Host or Redis', async () => {
+  const redis = createRedis('redis://127.0.0.1:1');
+  const offline = createHttpServer(
+    new MemoStore(redis, randomCipher()),
+    new ApiKeys(redis),
+    new UsageLog(redis),
+  );
+  offline.listen(0, '127.0.0.1');
+  await once(offline, 'listening');
+  const { port: offlinePort } = offline.address() as AddressInfo;
+  expect(await status('/healthz', { host: '10.0.0.1:10000' }, offlinePort)).toBe(200);
+  offline.close();
+});
+
+test('parses the public hostname setting', () => {
+  expect(parsePublicHost(undefined)).toBeUndefined();
+  expect(parsePublicHost('')).toBeUndefined();
+  expect(parsePublicHost('Memo.Example.com')).toBe('memo.example.com');
+  for (const value of ['https://memo.example', 'memo.example/mcp', 'memo.example:443', '*']) {
+    expect(() => parsePublicHost(value)).toThrow('PUBLIC_HOST');
+  }
 });
 
 const post = (authorization?: string) =>
@@ -147,7 +190,11 @@ test('answers 429 with Retry-After once a key is over its limit', async () => {
 
 test('answers 503 when Redis is unavailable', async () => {
   const redis = createRedis('redis://127.0.0.1:1');
-  const broken = createHttpServer(new MemoStore(redis, randomCipher()), new ApiKeys(redis));
+  const broken = createHttpServer(
+    new MemoStore(redis, randomCipher()),
+    new ApiKeys(redis),
+    new UsageLog(redis),
+  );
   broken.listen(0, '127.0.0.1');
   await once(broken, 'listening');
   const { port: brokenPort } = broken.address() as AddressInfo;
@@ -172,4 +219,37 @@ test('exports a backup only to API key holders, and only with GET', async () => 
   const text = await res.text();
   expect(parseBackup(text)).toHaveLength(1);
   expect(text).not.toContain('marker');
+});
+
+test('logs who used what, without any memo text or tag', async () => {
+  const saved = await call('memo_save', { content: 'plaintext-marker', tags: ['tag-marker'] });
+  const { id } = JSON.parse(saved.text);
+  await call('memo_list', { tag: 'tag-marker' });
+  await call('memo_read', { id });
+  await call('memo_delete', { id });
+  await call('memo_read', { id });
+  const headers = { authorization: `Bearer ${await apiKeys.create('mac-mini')}` };
+  await (await fetch(`http://127.0.0.1:${port}/backup`, { headers })).text();
+
+  // The backup is logged right after its last byte is sent.
+  await expect.poll(async () => (await usage.list(10)).length).toBe(6);
+  const entries = await usage.list(10);
+  expect(entries.map(({ at, ...entry }) => entry)).toEqual([
+    { client: 'mac-mini', action: 'backup', ok: true },
+    { client: 'test', action: 'memo_read', ok: false, memoId: id },
+    { client: 'test', action: 'memo_delete', ok: true, memoId: id },
+    { client: 'test', action: 'memo_read', ok: true, memoId: id },
+    { client: 'test', action: 'memo_list', ok: true },
+    { client: 'test', action: 'memo_save', ok: true, memoId: id },
+  ]);
+  const dump = await db.dump();
+  expect(dump).toContain('memo_save');
+  expect(dump).not.toContain('marker');
+});
+
+test('still answers when the usage log cannot be written', async () => {
+  // Not a stream, so adding to it is a Redis error.
+  await db.redis.set(`${db.prefix}usage`, 'x');
+  expect((await call('memo_save', { content: 'memo' })).isError).toBe(false);
+  expect(JSON.parse((await call('memo_list', {})).text).memos).toHaveLength(1);
 });

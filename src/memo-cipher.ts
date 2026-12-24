@@ -16,17 +16,29 @@ export class MemoCipher {
   readonly #keyVersion: number;
   readonly #key: Buffer;
   readonly #tagKey: Buffer;
+  readonly #previous: MemoCipher | undefined;
 
-  constructor(keyVersion: number, key: Buffer) {
+  /** `previous` only reads and searches what an older key wrote. New data always uses this key. */
+  constructor(keyVersion: number, key: Buffer, previous?: MemoCipher) {
     if (key.length !== KEY_BYTES) throw new Error(`encryption key must be ${KEY_BYTES} bytes`);
     this.#keyVersion = keyVersion;
     this.#key = key;
+    this.#previous = previous;
     this.#tagKey = Buffer.from(hkdfSync('sha256', key, '', 'zzemal-memo tag hash', KEY_BYTES));
+  }
+
+  get keyVersion(): number {
+    return this.#keyVersion;
   }
 
   /** Keyed, because a plain hash of a short tag could be guessed from a word list. */
   hashTag(tag: string): string {
     return createHmac('sha256', this.#tagKey).update(tag).digest('hex');
+  }
+
+  /** Every hash the tag can be stored under: until rotation ends, some memos have the older one. */
+  searchHashes(tag: string): string[] {
+    return [this.hashTag(tag), ...(this.#previous?.searchHashes(tag) ?? [])];
   }
 
   /** The memo id is authenticated too, so ciphertext copied onto another memo does not decrypt. */
@@ -43,6 +55,7 @@ export class MemoCipher {
 
   decrypt(memoId: string, { keyVersion, data }: Encrypted): string {
     if (keyVersion !== this.#keyVersion) {
+      if (this.#previous) return this.#previous.decrypt(memoId, { keyVersion, data });
       throw new Error(`Memo ${memoId} needs encryption key version ${keyVersion}`);
     }
     const bytes = Buffer.from(data, 'base64');
@@ -62,12 +75,33 @@ export class MemoCipher {
   }
 }
 
-/** Parses MEMO_ENCRYPTION_KEY, "<version>:<base64 of 32 bytes>". Errors never include the value. */
-export function parseEncryptionKey(value: string | undefined): MemoCipher {
+/**
+ * Parses MEMO_ENCRYPTION_KEY and, during a key rotation, MEMO_PREVIOUS_ENCRYPTION_KEY.
+ * Both look like "<version>:<base64 of 32 bytes>". Errors never include the value.
+ */
+export function parseEncryptionKey(value: string | undefined, previousValue?: string): MemoCipher {
   if (!value) throw new Error('MEMO_ENCRYPTION_KEY is not set');
+  const current = parseKey('MEMO_ENCRYPTION_KEY', value);
+  if (!previousValue) return new MemoCipher(current.version, current.key);
+
+  const previous = parseKey('MEMO_PREVIOUS_ENCRYPTION_KEY', previousValue);
+  // Also catches the two values being swapped.
+  if (current.version <= previous.version) {
+    throw new Error(
+      'MEMO_ENCRYPTION_KEY must have a higher version than MEMO_PREVIOUS_ENCRYPTION_KEY',
+    );
+  }
+  return new MemoCipher(
+    current.version,
+    current.key,
+    new MemoCipher(previous.version, previous.key),
+  );
+}
+
+function parseKey(name: string, value: string): { version: number; key: Buffer } {
   const [, version, encoded] = /^([1-9]\d{0,8}):([A-Za-z0-9+/]{43}=)$/.exec(value) ?? [];
   if (version === undefined || encoded === undefined) {
-    throw new Error('MEMO_ENCRYPTION_KEY must look like "1:<base64 of 32 bytes>"');
+    throw new Error(`${name} must look like "1:<base64 of 32 bytes>"`);
   }
-  return new MemoCipher(Number(version), Buffer.from(encoded, 'base64'));
+  return { version: Number(version), key: Buffer.from(encoded, 'base64') };
 }

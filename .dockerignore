@@ -1,0 +1,7 @@
+# Only what the Dockerfile copies, so no .env file or backup can end up in the image.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!tsconfig.build.json
+!src

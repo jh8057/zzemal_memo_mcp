@@ -1,0 +1,17 @@
+# Render Blueprint. See "배포" in README.md.
+services:
+  - type: web
+    name: zzemal-memo
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    # Deploy only after CI passes on main.
+    autoDeployTrigger: checksPass
+    healthCheckPath: /healthz
+    envVars:
+      # sync: false means Render asks for the value. Never write one here: this repository is public.
+      - key: REDIS_URL
+        sync: false
+      - key: MEMO_ENCRYPTION_KEY
+        sync: false

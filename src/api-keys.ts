@@ -9,7 +9,7 @@ export interface ApiKeyInfo {
 }
 
 export type Access =
-  | { status: 'allowed' }
+  | { status: 'allowed'; name: string }
   | { status: 'unknown-key' }
   | { status: 'rate-limited'; retryAfterSeconds: number };
 
@@ -75,7 +75,8 @@ export class ApiKeys {
   /** Checks the key and counts one request against its limit. */
   async check(apiKey: string): Promise<Access> {
     const hash = hashApiKey(apiKey);
-    if (!(await this.#redis.hExists(this.#keysKey, hash))) return { status: 'unknown-key' };
+    const info = await this.#redis.hGet(this.#keysKey, hash);
+    if (info === null) return { status: 'unknown-key' };
 
     const seconds = Math.floor(this.#now().getTime() / 1000);
     const rateKey = `${this.#prefix}rate:${hash}:${Math.floor(seconds / WINDOW_SECONDS)}`;
@@ -90,7 +91,7 @@ export class ApiKeys {
         retryAfterSeconds: WINDOW_SECONDS - (seconds % WINDOW_SECONDS),
       };
     }
-    return { status: 'allowed' };
+    return { status: 'allowed', name: (JSON.parse(info) as ApiKeyInfo).name };
   }
 
   get #keysKey(): string {
