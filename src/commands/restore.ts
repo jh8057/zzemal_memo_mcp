@@ -3,7 +3,9 @@ import { parseBackup } from '../backup-format.js';
 import { fail } from '../fail.js';
 import { parseEncryptionKey } from '../memo-cipher.js';
 import { MemoStore } from '../memo-store.js';
+import { PromptStore } from '../prompt-store.js';
 import { connectRedis } from '../redis.js';
+import { restoreBackup } from '../restore-backup.js';
 
 async function main() {
   const [file, ...rest] = process.argv.slice(2);
@@ -12,11 +14,16 @@ async function main() {
     process.env.MEMO_ENCRYPTION_KEY,
     process.env.MEMO_PREVIOUS_ENCRYPTION_KEY,
   );
-  const records = parseBackup(await readFile(file, 'utf8'));
+  const backup = parseBackup(await readFile(file, 'utf8'));
 
   const redis = await connectRedis();
-  const { restored, skipped } = await new MemoStore(redis, cipher).importRecords(records);
-  console.log(`restored ${restored} memos, skipped ${skipped} that already exist`);
+  const { memos, prompts } = await restoreBackup(
+    backup,
+    new MemoStore(redis, cipher),
+    new PromptStore(redis, cipher),
+  );
+  console.log(`restored ${memos.restored} memos, skipped ${memos.skipped} that already exist`);
+  console.log(`restored ${prompts.restored} prompts, skipped ${prompts.skipped} that already exist`);
   await redis.close();
 }
 

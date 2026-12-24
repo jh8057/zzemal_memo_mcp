@@ -13,12 +13,14 @@ import { createMemoServer } from './mcp-server.js';
 import type { MemoStore } from './memo-store.js';
 import { createOAuthHttp } from './oauth-http.js';
 import { isAccessToken, type OAuthStore } from './oauth-store.js';
+import type { PromptStore } from './prompt-store.js';
 import type { UsageLog } from './usage-log.js';
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 
 export interface HttpServerOptions {
   store: MemoStore;
+  prompts: PromptStore;
   apiKeys: ApiKeys;
   oauth: OAuthStore;
   usage: UsageLog;
@@ -33,18 +35,19 @@ export interface HttpServerOptions {
  * /healthz tells the host that the server is up. It does not ask Redis, because hosts call it every
  * few seconds and Upstash counts every command.
  * /mcp is a stateless MCP endpoint: every request gets a fresh MCP server.
- * /backup returns every memo, still encrypted.
+ * /backup returns every memo and prompt, still encrypted.
  * Both need an API key. /mcp also takes the tokens of apps that signed in at the OAuth paths.
  */
 export function createHttpServer({
   store,
+  prompts,
   apiKeys,
   oauth,
   usage,
   publicHost,
 }: HttpServerOptions): Server {
   const handleMcp = toNodeHandler(
-    createMcpHandler(({ authInfo }) => createMemoServer(store, usage, authInfo!.clientId)),
+    createMcpHandler(({ authInfo }) => createMemoServer(store, prompts, usage, authInfo!.clientId)),
   );
   // Without these, a web page could reach the local server through DNS rebinding.
   const allowedHosts = publicHost === undefined ? LOCAL_HOSTS : [...LOCAL_HOSTS, publicHost];
@@ -87,7 +90,7 @@ export function createHttpServer({
       let ok = false;
       try {
         // On failure this drops the connection, so a partial backup never looks finished.
-        await pipeline(Readable.from(backupLines(store.exportRecords())), res);
+        await pipeline(Readable.from(backupLines(store, prompts)), res);
         ok = true;
       } finally {
         await usage.record({ client: auth.clientId, action: 'backup', ok });

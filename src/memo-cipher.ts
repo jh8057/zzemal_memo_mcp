@@ -16,6 +16,7 @@ export class MemoCipher {
   readonly #keyVersion: number;
   readonly #key: Buffer;
   readonly #tagKey: Buffer;
+  readonly #promptNameKey: Buffer;
   readonly #previous: MemoCipher | undefined;
 
   /** `previous` only reads and searches what an older key wrote. New data always uses this key. */
@@ -25,6 +26,9 @@ export class MemoCipher {
     this.#key = key;
     this.#previous = previous;
     this.#tagKey = Buffer.from(hkdfSync('sha256', key, '', 'zzemal-memo tag hash', KEY_BYTES));
+    this.#promptNameKey = Buffer.from(
+      hkdfSync('sha256', key, '', 'zzemal-memo prompt name hash', KEY_BYTES),
+    );
   }
 
   get keyVersion(): number {
@@ -41,11 +45,20 @@ export class MemoCipher {
     return [this.hashTag(tag), ...(this.#previous?.searchHashes(tag) ?? [])];
   }
 
-  /** The memo id is authenticated too, so ciphertext copied onto another memo does not decrypt. */
-  encrypt(memoId: string, plaintext: string): Encrypted {
+  /**
+   * Every hash a prompt name can be stored under, the current key's first. It has its own derived
+   * key, so a tag with the same text gets a different hash.
+   */
+  promptNameHashes(name: string): string[] {
+    const hash = createHmac('sha256', this.#promptNameKey).update(name).digest('hex');
+    return [hash, ...(this.#previous?.promptNameHashes(name) ?? [])];
+  }
+
+  /** The id is authenticated too, so ciphertext copied onto another memo or prompt does not decrypt. */
+  encrypt(id: string, plaintext: string): Encrypted {
     const iv = randomBytes(IV_BYTES);
     const cipher = createCipheriv(ALGORITHM, this.#key, iv, { authTagLength: AUTH_TAG_BYTES });
-    cipher.setAAD(Buffer.from(memoId));
+    cipher.setAAD(Buffer.from(id));
     const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
     return {
       keyVersion: this.#keyVersion,
@@ -53,10 +66,10 @@ export class MemoCipher {
     };
   }
 
-  decrypt(memoId: string, { keyVersion, data }: Encrypted): string {
+  decrypt(id: string, { keyVersion, data }: Encrypted): string {
     if (keyVersion !== this.#keyVersion) {
-      if (this.#previous) return this.#previous.decrypt(memoId, { keyVersion, data });
-      throw new Error(`Memo ${memoId} needs encryption key version ${keyVersion}`);
+      if (this.#previous) return this.#previous.decrypt(id, { keyVersion, data });
+      throw new Error(`${id} needs encryption key version ${keyVersion}`);
     }
     const bytes = Buffer.from(data, 'base64');
     const authTagEnd = IV_BYTES + AUTH_TAG_BYTES;
@@ -64,13 +77,13 @@ export class MemoCipher {
       const decipher = createDecipheriv(ALGORITHM, this.#key, bytes.subarray(0, IV_BYTES), {
         authTagLength: AUTH_TAG_BYTES,
       });
-      decipher.setAAD(Buffer.from(memoId));
+      decipher.setAAD(Buffer.from(id));
       decipher.setAuthTag(bytes.subarray(IV_BYTES, authTagEnd));
       return Buffer.concat([decipher.update(bytes.subarray(authTagEnd)), decipher.final()]).toString(
         'utf8',
       );
     } catch {
-      throw new Error(`Memo ${memoId} could not be decrypted: wrong key or damaged data`);
+      throw new Error(`${id} could not be decrypted: wrong key or damaged data`);
     }
   }
 }

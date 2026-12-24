@@ -15,6 +15,7 @@ import { ApiKeys } from '../src/api-keys.js';
 import { createHttpServer } from '../src/http.js';
 import { MemoStore } from '../src/memo-store.js';
 import { OAuthStore } from '../src/oauth-store.js';
+import { PromptStore } from '../src/prompt-store.js';
 import { UsageLog } from '../src/usage-log.js';
 import { connectTestRedis, randomCipher } from './helpers.js';
 
@@ -39,8 +40,10 @@ beforeEach(async () => {
   apiKeys = new ApiKeys(redis, { prefix, requestsPerMinute: 100 });
   apiKey = await apiKeys.create('chatgpt');
   usage = new UsageLog(redis, { prefix });
+  const cipher = randomCipher();
   http = createHttpServer({
-    store: new MemoStore(redis, randomCipher(), { prefix }),
+    store: new MemoStore(redis, cipher, { prefix }),
+    prompts: new PromptStore(redis, cipher, { prefix }),
     apiKeys,
     oauth: new OAuthStore(redis, { prefix, now: () => new Date(time) }),
     usage,

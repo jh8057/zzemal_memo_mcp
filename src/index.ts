@@ -4,6 +4,7 @@ import { createHttpServer, parsePublicHost } from './http.js';
 import { parseEncryptionKey } from './memo-cipher.js';
 import { MemoStore } from './memo-store.js';
 import { OAuthStore } from './oauth-store.js';
+import { PromptStore } from './prompt-store.js';
 import { connectRedis } from './redis.js';
 import { UsageLog } from './usage-log.js';
 
@@ -22,6 +23,7 @@ async function main() {
 
   const server = createHttpServer({
     store: new MemoStore(redis, cipher),
+    prompts: new PromptStore(redis, cipher),
     apiKeys: new ApiKeys(redis, { requestsPerMinute }),
     oauth: new OAuthStore(redis),
     usage: new UsageLog(redis),
