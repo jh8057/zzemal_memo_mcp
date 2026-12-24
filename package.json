@@ -9,6 +9,8 @@
     "api-key": "tsx src/commands/api-key.ts",
     "backup": "tsx src/commands/backup.ts",
     "restore": "tsx src/commands/restore.ts",
+    "rotate-key": "tsx src/commands/rotate-key.ts",
+    "usage": "tsx src/commands/usage.ts",
     "typecheck": "tsc"
   },
   "repository": {

@@ -27,7 +27,7 @@ TypeScript로 만들고, 메모는 Redis에 저장한다(배포는 Upstash 예�
 - [x] 3. 해시 태그 검색과 최신순 목록
 - [x] 4. API 키 인증(해시 저장)과 키별 요청 제한
 - [x] 5. 백업 내보내기 API, 맥미니용 매일 백업 스크립트, 복원 명령
-- [ ] 6. 키 교체 명령과 사용 기록(Redis Streams)
+- [x] 6. 키 교체 명령과 사용 기록(Redis Streams)
 - [ ] 7. 배포 설정과 README(Claude Code, Gemini CLI 연결법)
 
 ## 2주차

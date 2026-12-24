@@ -1,6 +1,7 @@
-import { McpServer } from '@modelcontextprotocol/server';
+import { type CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { MemoStore } from './memo-store.js';
+import type { UsageEntry, UsageLog } from './usage-log.js';
 
 const MAX_CONTENT_LENGTH = 100_000;
 const PREVIEW_LENGTH = 200;
@@ -14,8 +15,24 @@ const memoTag = z
   .max(MAX_TAG_LENGTH)
   .refine((value) => value.trim() !== '', 'tag must not be blank');
 
-export function createMemoServer(store: MemoStore): McpServer {
+/** `client` is the name of the API key in use. It goes into the usage log. */
+export function createMemoServer(store: MemoStore, usage: UsageLog, client: string): McpServer {
   const server = new McpServer({ name: 'zzemal-memo', version: '0.1.0' });
+
+  /** Runs one tool call and logs whether it worked. */
+  async function logged<T extends { isError?: boolean }>(
+    entry: Pick<UsageEntry, 'action' | 'memoId'>,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    let ok = false;
+    try {
+      const result = await work();
+      ok = !result.isError;
+      return result;
+    } finally {
+      await usage.record({ ...entry, client, ok });
+    }
+  }
 
   server.registerTool(
     'memo_save',
@@ -37,9 +54,13 @@ export function createMemoServer(store: MemoStore): McpServer {
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
-    async ({ content, tags }) => {
-      const { id, createdAt } = await store.save(content, tags);
-      return json({ id, createdAt });
+    ({ content, tags }) => {
+      const entry: Pick<UsageEntry, 'action' | 'memoId'> = { action: 'memo_save' };
+      return logged(entry, async () => {
+        const { id, createdAt } = await store.save(content, tags);
+        entry.memoId = id;
+        return json({ id, createdAt });
+      });
     },
   );
 
@@ -51,10 +72,11 @@ export function createMemoServer(store: MemoStore): McpServer {
       inputSchema: z.object({ id: memoId }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ id }) => {
-      const memo = await store.read(id);
-      return memo ? json(memo) : notFound(id);
-    },
+    ({ id }) =>
+      logged({ action: 'memo_read', memoId: id }, async () => {
+        const memo = await store.read(id);
+        return memo ? json(memo) : notFound(id);
+      }),
   );
 
   server.registerTool(
@@ -69,22 +91,23 @@ export function createMemoServer(store: MemoStore): McpServer {
       }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ limit, tag }) => {
-      const memos = await store.list(limit, tag);
-      return json({
-        memos: memos.map(({ id, content, tags, createdAt }) => {
-          // Split by code point so that an emoji is never cut in half.
-          const characters = Array.from(content);
-          return {
-            id,
-            createdAt,
-            tags,
-            preview: characters.slice(0, PREVIEW_LENGTH).join(''),
-            truncated: characters.length > PREVIEW_LENGTH,
-          };
-        }),
-      });
-    },
+    ({ limit, tag }) =>
+      logged({ action: 'memo_list' }, async () => {
+        const memos = await store.list(limit, tag);
+        return json({
+          memos: memos.map(({ id, content, tags, createdAt }) => {
+            // Split by code point so that an emoji is never cut in half.
+            const characters = Array.from(content);
+            return {
+              id,
+              createdAt,
+              tags,
+              preview: characters.slice(0, PREVIEW_LENGTH).join(''),
+              truncated: characters.length > PREVIEW_LENGTH,
+            };
+          }),
+        });
+      }),
   );
 
   server.registerTool(
@@ -100,16 +123,19 @@ export function createMemoServer(store: MemoStore): McpServer {
         openWorldHint: false,
       },
     },
-    async ({ id }) => ((await store.delete(id)) ? json({ id, deleted: true }) : notFound(id)),
+    ({ id }) =>
+      logged({ action: 'memo_delete', memoId: id }, async () =>
+        (await store.delete(id)) ? json({ id, deleted: true }) : notFound(id),
+      ),
   );
 
   return server;
 }
 
-function json(value: unknown) {
-  return { content: [{ type: 'text' as const, text: JSON.stringify(value) }] };
+function json(value: unknown): CallToolResult {
+  return { content: [{ type: 'text', text: JSON.stringify(value) }] };
 }
 
-function notFound(id: string) {
-  return { content: [{ type: 'text' as const, text: `Memo not found: ${id}` }], isError: true };
+function notFound(id: string): CallToolResult {
+  return { content: [{ type: 'text', text: `Memo not found: ${id}` }], isError: true };
 }

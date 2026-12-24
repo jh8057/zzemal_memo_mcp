@@ -1,0 +1,108 @@
+import { randomBytes } from 'node:crypto';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import { MemoCipher } from '../src/memo-cipher.js';
+import { MemoStore } from '../src/memo-store.js';
+import { connectTestRedis } from './helpers.js';
+
+let db: Awaited<ReturnType<typeof connectTestRedis>>;
+/** The same notebook seen by a server before, during and after the rotation. */
+let before: MemoStore;
+let during: MemoStore;
+let after: MemoStore;
+
+beforeEach(async () => {
+  db = await connectTestRedis();
+  let time = Date.parse('2026-01-01T00:00:00Z');
+  const options = { prefix: db.prefix, now: () => new Date((time += 1000)) };
+  const oldCipher = new MemoCipher(1, randomBytes(32));
+  const newKey = randomBytes(32);
+  before = new MemoStore(db.redis, oldCipher, options);
+  during = new MemoStore(db.redis, new MemoCipher(2, newKey, oldCipher), options);
+  after = new MemoStore(db.redis, new MemoCipher(2, newKey), options);
+});
+
+afterEach(() => db.close());
+
+async function records(store: MemoStore) {
+  const found = [];
+  for await (const record of store.exportRecords()) found.push(record);
+  return found;
+}
+
+test('moves every memo and tag to the new key', async () => {
+  const memos = [];
+  // More than one export batch.
+  for (let i = 0; i < 101; i++) memos.unshift(await before.save(`memo ${i}`, ['all', `${i % 2}`]));
+  const untagged = await before.save('untagged');
+  const oldKeys = await db.keys();
+
+  expect(await during.rotateKeys()).toEqual({ rotated: 102, skipped: 0 });
+  expect(await after.list(200)).toEqual([untagged, ...memos]);
+  expect(await after.list(200, 'all')).toEqual(memos);
+  expect(await after.list(200, '1')).toEqual(memos.filter(({ tags }) => tags.includes('1')));
+  await expect(before.read(untagged.id)).rejects.toThrow('needs encryption key version 2');
+
+  // The sets of the three old tag hashes are gone.
+  const newKeys = await db.keys();
+  expect(newKeys).toHaveLength(oldKeys.length);
+  expect(oldKeys.filter((key) => !newKeys.includes(key))).toHaveLength(3);
+  expect(await during.rotateKeys()).toEqual({ rotated: 0, skipped: 102 });
+});
+
+test('the server finds, saves and deletes memos of both keys during a rotation', async () => {
+  const old1 = await before.save('old 1', ['work']);
+  const new1 = await during.save('new 1', ['work']);
+  const old2 = await before.save('old 2', ['work']);
+  const new2 = await during.save('new 2', ['work']);
+
+  expect(await during.list(10)).toEqual([new2, old2, new1, old1]);
+  expect(await during.list(10, 'work')).toEqual([new2, old2, new1, old1]);
+  expect(await during.list(2, 'work')).toEqual([new2, old2]);
+  expect(await during.delete(old2.id)).toBe(true);
+  expect(await during.rotateKeys()).toEqual({ rotated: 1, skipped: 2 });
+  expect(await after.list(10, 'work')).toEqual([new2, new1, old1]);
+});
+
+test('a memo deleted while keys rotate stays deleted and leaves nothing behind', async () => {
+  const ids = [];
+  for (let i = 0; i < 60; i++) ids.push((await before.save(`memo ${i}`, ['a', 'b'])).id);
+
+  const [, deleted] = await Promise.all([
+    during.rotateKeys(),
+    Promise.all(ids.map((id) => during.delete(id))),
+  ]);
+  expect(deleted.every(Boolean)).toBe(true);
+  expect(await db.keys()).toEqual([]);
+});
+
+test('two rotations at the same time do not harm each other', async () => {
+  for (let i = 0; i < 30; i++) await before.save(`memo ${i}`, ['a']);
+  const results = await Promise.all([during.rotateKeys(), during.rotateKeys()]);
+
+  expect(results[0]!.rotated + results[1]!.rotated).toBe(30);
+  expect(await after.list(100, 'a')).toHaveLength(30);
+});
+
+test('stops at a damaged memo without losing it, and continues when run again', async () => {
+  const first = await before.save('first');
+  const damaged = await before.save('damaged');
+  const last = await before.save('last');
+  const key = `${db.prefix}memo:${damaged.id}`;
+  const data = (await db.redis.hGet(key, 'data'))!;
+  await db.redis.hSet(key, 'data', randomBytes(64).toString('base64'));
+
+  await expect(during.rotateKeys()).rejects.toThrow(`${damaged.id} could not be decrypted`);
+  await db.redis.hSet(key, 'data', data);
+  expect(await during.rotateKeys()).toEqual({ rotated: 2, skipped: 1 });
+  expect(await after.list(10)).toEqual([last, damaged, first]);
+});
+
+test('restores a backup made with the previous key under the current key', async () => {
+  const memo = await before.save('memo', ['work']);
+  const backup = await records(before);
+  await db.redis.del(await db.keys());
+
+  await expect(after.importRecords(backup)).rejects.toThrow('needs encryption key version 1');
+  expect(await during.importRecords(backup)).toEqual({ restored: 1, skipped: 0 });
+  expect(await after.list(10, 'work')).toEqual([memo]);
+});

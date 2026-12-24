@@ -3,8 +3,8 @@ import { MemoCipher } from '../src/memo-cipher.js';
 import { createRedis, type Redis } from '../src/redis.js';
 
 /** A cipher with a random key, so no key is ever written in the tests. */
-export function randomCipher(keyVersion = 1) {
-  return new MemoCipher(keyVersion, randomBytes(32));
+export function randomCipher(keyVersion = 1, previous?: MemoCipher) {
+  return new MemoCipher(keyVersion, randomBytes(32), previous);
 }
 
 /** Connects to a real Redis. Each call gets its own key prefix, and close() removes only those keys. */
@@ -26,6 +26,7 @@ export async function connectTestRedis() {
       const type = await redis.type(key);
       if (type === 'hash') lines.push(key, JSON.stringify(await redis.hGetAll(key)));
       else if (type === 'zset') lines.push(key, JSON.stringify(await redis.zRange(key, 0, -1)));
+      else if (type === 'stream') lines.push(key, JSON.stringify(await redis.xRange(key, '-', '+')));
       else if (type === 'string') lines.push(key, (await redis.get(key)) ?? '');
       else throw new Error(`dump() does not know Redis type ${type}`);
     }

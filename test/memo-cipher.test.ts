@@ -64,3 +64,24 @@ test('hashes a tag the same way every time, but only with the same key', () => {
   expect(cipher.hashTag('work')).not.toBe(randomCipher().hashTag('work'));
   expect(cipher.hashTag('work')).not.toBe(createHash('sha256').update('work').digest('hex'));
 });
+
+test('reads and searches with the previous key but encrypts only with the current one', () => {
+  const [oldKey, newKey] = [randomBytes(32), randomBytes(32)].map((key) => key.toString('base64'));
+  const old = parseEncryptionKey(`1:${oldKey}`);
+  const both = parseEncryptionKey(`2:${newKey}`, `1:${oldKey}`);
+  const current = parseEncryptionKey(`2:${newKey}`);
+
+  expect(both.decrypt('id', old.encrypt('id', 'memo'))).toBe('memo');
+  expect(current.decrypt('id', both.encrypt('id', 'memo'))).toBe('memo');
+  expect(both.hashTag('work')).toBe(current.hashTag('work'));
+  expect(both.searchHashes('work')).toEqual([current.hashTag('work'), old.hashTag('work')]);
+  expect(() => current.decrypt('id', old.encrypt('id', 'memo'))).toThrow('key version 1');
+});
+
+test('rejects a malformed previous key and versions that do not go up', () => {
+  const key = randomBytes(32).toString('base64');
+  expect(() => parseEncryptionKey(`2:${key}`, key)).toThrow('MEMO_PREVIOUS_ENCRYPTION_KEY must look');
+  for (const previous of [`2:${key}`, `3:${key}`]) {
+    expect(() => parseEncryptionKey(`2:${key}`, previous)).toThrow('must have a higher version');
+  }
+});
