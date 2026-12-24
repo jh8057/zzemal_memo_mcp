@@ -3,7 +3,7 @@
 Claude, ChatGPT, Gemini, Claude Code가 같은 기억을 쓰는 개인용 공용 메모장 MCP 서버입니다.
 할 일과 설계 원칙은 [BACKLOG.md](BACKLOG.md)에 있습니다.
 
-> 아직 배포 설정(7번)이 없습니다. 그래서 서버는 이 컴퓨터(`127.0.0.1`)에서만 접속을 받습니다.
+> 따로 설정하지 않으면 서버는 이 컴퓨터(`127.0.0.1`)에서만 접속을 받습니다. 다른 기기에서 쓰려면 [배포](#배포)하세요.
 
 ## 개발
 
@@ -26,6 +26,57 @@ npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나�
 | `MEMO_ENCRYPTION_KEY` | 없음(필수). `<키 버전>:<32바이트 키의 base64>` |
 | `MEMO_PREVIOUS_ENCRYPTION_KEY` | 없음. [키를 교체](#암호화-키-교체)하는 동안에만 넣는 이전 키 |
 | `RATE_LIMIT_PER_MINUTE` | `120`. API 키마다 1분에 받는 HTTP 요청 수 |
+| `HOST` | `127.0.0.1`. Docker 이미지에서는 `0.0.0.0` |
+| `PUBLIC_HOST` | 없음. 배포한 서버의 호스트 이름(`https://` 없이). Render에서는 자동으로 정해진다 |
+
+## 배포
+
+[render.yaml](render.yaml)은 [Render](https://render.com) 무료 웹 서비스와 [Upstash](https://upstash.com) Redis에 맞춘 설정입니다.
+
+1. Upstash에서 Redis 데이터베이스를 만들고 `rediss://`로 시작하는 접속 주소를 복사합니다. 두 서비스의 지역은 가까울수록 좋습니다(`render.yaml`은 싱가포르).
+2. 암호화 키를 만들어 비밀 저장소에 보관합니다: `echo "1:$(openssl rand -base64 32)"`
+3. Render에서 **New > Blueprint**로 이 저장소를 연결하고, `REDIS_URL`과 `MEMO_ENCRYPTION_KEY`에 위의 값을 넣습니다.
+4. 내 컴퓨터에서 `REDIS_URL`을 Upstash 주소로 설정하고 [API 키](#api-키)를 만듭니다. AI마다 하나씩 만드세요.
+5. `https://<서비스 이름>.onrender.com/healthz`를 열어 `ok`가 나오면 [AI를 연결](#ai-연결)합니다.
+
+`main`에 머지하면 CI가 통과한 뒤 자동으로 다시 배포됩니다.
+무료 서비스는 15분 동안 요청이 없으면 잠들고, 다음 요청 때 깨어나는 데 1분쯤 걸립니다. 처음 연결이 실패하면 잠시 뒤 다시 시도하세요.
+직접 만든 도메인을 붙이면 Render의 환경 변수에 `PUBLIC_HOST`를 그 도메인으로 추가하세요. 그때부터 `onrender.com` 주소로는 접속할 수 없습니다.
+
+다른 곳에는 [Dockerfile](Dockerfile)로 배포할 수 있습니다. `REDIS_URL`, `MEMO_ENCRYPTION_KEY`, `PUBLIC_HOST`를 설정하고, API 키가 노출되지 않도록 반드시 HTTPS를 처리하는 프록시 뒤에 두세요.
+
+## AI 연결
+
+주소는 `https://<서버 주소>/mcp`입니다. 내 컴퓨터에서 켠 서버라면 `http://127.0.0.1:3000/mcp`를 씁니다.
+Claude 앱과 ChatGPT는 OAuth가 필요해서 아직 연결할 수 없습니다(백로그 8번).
+
+### Claude Code
+
+```sh
+read -rs MEMO_API_KEY   # API 키를 붙여 넣고 Enter. 화면과 셸 기록에 남지 않습니다
+claude mcp add --transport http --scope user memo https://<서버 주소>/mcp \
+  --header "Authorization: Bearer $MEMO_API_KEY"
+claude mcp list         # memo가 Connected로 나오면 됩니다
+```
+
+키는 `~/.claude.json`에 저장됩니다. `--scope user`는 모든 프로젝트에서 쓰겠다는 뜻입니다.
+
+### Gemini CLI
+
+`~/.gemini/settings.json`에 추가합니다. 이미 `mcpServers`가 있으면 그 안에 `memo`만 넣으세요.
+
+```json
+{
+  "mcpServers": {
+    "memo": {
+      "httpUrl": "https://<서버 주소>/mcp",
+      "headers": { "Authorization": "Bearer $MEMO_API_KEY" }
+    }
+  }
+}
+```
+
+`MEMO_API_KEY` 환경 변수에 API 키를 넣고 `gemini mcp list`를 실행해 memo가 Connected인지 봅니다. 신뢰하지 않은 폴더에서는 Disabled로 나옵니다.
 
 ## API 키
 

@@ -1,16 +1,17 @@
 import { ApiKeys, parseRateLimit } from './api-keys.js';
 import { fail } from './fail.js';
-import { createHttpServer } from './http.js';
+import { createHttpServer, parsePublicHost } from './http.js';
 import { parseEncryptionKey } from './memo-cipher.js';
 import { MemoStore } from './memo-store.js';
 import { createRedis } from './redis.js';
 import { UsageLog } from './usage-log.js';
 
-// Loopback only until the deployment settings exist (BACKLOG item 7).
-const HOST = '127.0.0.1';
-
 async function main() {
+  // Loopback unless the host asks otherwise. The Dockerfile does.
+  const host = process.env.HOST || '127.0.0.1';
   const port = Number(process.env.PORT ?? 3000);
+  // Render sets its variable by itself.
+  const publicHost = parsePublicHost(process.env.PUBLIC_HOST || process.env.RENDER_EXTERNAL_HOSTNAME);
   const cipher = parseEncryptionKey(
     process.env.MEMO_ENCRYPTION_KEY,
     process.env.MEMO_PREVIOUS_ENCRYPTION_KEY,
@@ -23,9 +24,10 @@ async function main() {
     new MemoStore(redis, cipher),
     new ApiKeys(redis, { requestsPerMinute }),
     new UsageLog(redis),
+    { publicHost },
   );
   server.on('error', fail);
-  server.listen(port, HOST, () => console.log(`memo server: http://${HOST}:${port}/mcp`));
+  server.listen(port, host, () => console.log(`memo server: http://${host}:${port}/mcp`));
 
   const shutdown = () => {
     server.close(() => void redis.close());

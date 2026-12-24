@@ -2,8 +2,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import {
-  localhostHostValidation,
-  localhostOriginValidation,
+  hostHeaderValidation,
+  originValidation,
   toNodeHandler,
 } from '@modelcontextprotocol/node';
 import { type AuthInfo, createMcpHandler } from '@modelcontextprotocol/server';
@@ -13,21 +13,40 @@ import { createMemoServer } from './mcp-server.js';
 import type { MemoStore } from './memo-store.js';
 import type { UsageLog } from './usage-log.js';
 
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+
+export interface HttpServerOptions {
+  /** Hostname that clients use to reach a deployed server. This computer's own names always work. */
+  publicHost?: string;
+}
+
 /**
+ * /healthz tells the host that the server is up. It does not ask Redis, because hosts call it every
+ * few seconds and Upstash counts every command.
  * /mcp is a stateless MCP endpoint: every request gets a fresh MCP server.
- * /backup returns every memo, still encrypted. Both need an API key.
+ * /backup returns every memo, still encrypted. These two need an API key.
  */
-export function createHttpServer(store: MemoStore, apiKeys: ApiKeys, usage: UsageLog): Server {
+export function createHttpServer(
+  store: MemoStore,
+  apiKeys: ApiKeys,
+  usage: UsageLog,
+  { publicHost }: HttpServerOptions = {},
+): Server {
   const handleMcp = toNodeHandler(
     createMcpHandler(({ authInfo }) => createMemoServer(store, usage, authInfo!.clientId)),
   );
   // Without these, a web page could reach the local server through DNS rebinding.
-  const validateHost = localhostHostValidation();
-  const validateOrigin = localhostOriginValidation();
+  const allowedHosts = publicHost === undefined ? LOCAL_HOSTS : [...LOCAL_HOSTS, publicHost];
+  const validateHost = hostHeaderValidation(allowedHosts);
+  const validateOrigin = originValidation(allowedHosts);
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
-    if (!validateHost(req, res) || !validateOrigin(req, res)) return;
     const path = req.url?.split('?')[0];
+    if (path === '/healthz') {
+      res.writeHead(200).end('ok');
+      return;
+    }
+    if (!validateHost(req, res) || !validateOrigin(req, res)) return;
     if (path !== '/mcp' && path !== '/backup') {
       res.writeHead(404).end();
       return;
@@ -78,4 +97,13 @@ async function authorize(
     res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
   }
   return null;
+}
+
+/** Parses PUBLIC_HOST. Undefined means that only this computer can use the server. */
+export function parsePublicHost(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(value)) {
+    throw new Error('PUBLIC_HOST must be a hostname only, like "memo.example.com"');
+  }
+  return value.toLowerCase();
 }

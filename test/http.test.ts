@@ -6,7 +6,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { ApiKeys } from '../src/api-keys.js';
 import { parseBackup } from '../src/backup-format.js';
-import { createHttpServer } from '../src/http.js';
+import { createHttpServer, parsePublicHost } from '../src/http.js';
 import { MemoStore } from '../src/memo-store.js';
 import { createRedis } from '../src/redis.js';
 import { UsageLog } from '../src/usage-log.js';
@@ -102,16 +102,55 @@ test('reports unknown memos and invalid input as tool errors', async () => {
   expect((await db.keys()).filter((key) => key.includes(':memo'))).toEqual([]);
 });
 
+async function status(path: string, headers: Record<string, string>, toPort = port) {
+  const req = request({ host: '127.0.0.1', port: toPort, path, method: 'POST', headers }).end();
+  const [res] = await once(req, 'response');
+  res.resume();
+  return res.statusCode;
+}
+
 test('rejects foreign Host and Origin headers and unknown paths', async () => {
-  const status = async (path: string, headers: Record<string, string>) => {
-    const req = request({ host: '127.0.0.1', port, path, method: 'POST', headers }).end();
-    const [res] = await once(req, 'response');
-    res.resume();
-    return res.statusCode;
-  };
   expect(await status('/mcp', { host: 'evil.example' })).toBe(403);
   expect(await status('/mcp', { origin: 'https://evil.example' })).toBe(403);
   expect(await status('/', {})).toBe(404);
+});
+
+test('accepts its public hostname, but no other, and still asks for an API key', async () => {
+  const store = new MemoStore(db.redis, randomCipher(), { prefix: db.prefix });
+  const deployed = createHttpServer(store, apiKeys, usage, { publicHost: 'memo.example' });
+  deployed.listen(0, '127.0.0.1');
+  await once(deployed, 'listening');
+  const { port: publicPort } = deployed.address() as AddressInfo;
+  const check = (headers: Record<string, string>) => status('/mcp', headers, publicPort);
+
+  expect(await check({ host: 'memo.example' })).toBe(401);
+  expect(await check({ host: 'memo.example', origin: 'https://memo.example' })).toBe(401);
+  expect(await check({ host: 'evil.example' })).toBe(403);
+  expect(await check({ host: 'memo.example', origin: 'https://evil.example' })).toBe(403);
+  deployed.close();
+});
+
+test('answers the health check without an API key, a known Host or Redis', async () => {
+  const redis = createRedis('redis://127.0.0.1:1');
+  const offline = createHttpServer(
+    new MemoStore(redis, randomCipher()),
+    new ApiKeys(redis),
+    new UsageLog(redis),
+  );
+  offline.listen(0, '127.0.0.1');
+  await once(offline, 'listening');
+  const { port: offlinePort } = offline.address() as AddressInfo;
+  expect(await status('/healthz', { host: '10.0.0.1:10000' }, offlinePort)).toBe(200);
+  offline.close();
+});
+
+test('parses the public hostname setting', () => {
+  expect(parsePublicHost(undefined)).toBeUndefined();
+  expect(parsePublicHost('')).toBeUndefined();
+  expect(parsePublicHost('Memo.Example.com')).toBe('memo.example.com');
+  for (const value of ['https://memo.example', 'memo.example/mcp', 'memo.example:443', '*']) {
+    expect(() => parsePublicHost(value)).toThrow('PUBLIC_HOST');
+  }
 });
 
 const post = (authorization?: string) =>
