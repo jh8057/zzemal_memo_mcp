@@ -72,9 +72,17 @@ export class ApiKeys {
     return hashes.length > 0 && (await this.#redis.hDel(this.#keysKey, hashes)) > 0;
   }
 
+  async exists(hash: string): Promise<boolean> {
+    return (await this.#redis.hExists(this.#keysKey, hash)) === 1;
+  }
+
   /** Checks the key and counts one request against its limit. */
   async check(apiKey: string): Promise<Access> {
-    const hash = hashApiKey(apiKey);
+    return this.checkHash(hashApiKey(apiKey));
+  }
+
+  /** The same for an app that signed in with this key and only knows its hash. */
+  async checkHash(hash: string): Promise<Access> {
     const info = await this.#redis.hGet(this.#keysKey, hash);
     if (info === null) return { status: 'unknown-key' };
 
@@ -100,7 +108,7 @@ export class ApiKeys {
 }
 
 /** A plain hash is enough: the key is 256 random bits, so it cannot be guessed from its hash. */
-function hashApiKey(apiKey: string): string {
+export function hashApiKey(apiKey: string): string {
   return createHash('sha256').update(apiKey).digest('hex');
 }
 

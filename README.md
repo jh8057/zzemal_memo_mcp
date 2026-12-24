@@ -30,7 +30,7 @@ npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나�
 | `MEMO_PREVIOUS_ENCRYPTION_KEY` | 없음. [키를 교체](#암호화-키-교체)하는 동안에만 넣는 이전 키 |
 | `RATE_LIMIT_PER_MINUTE` | `120`. API 키마다 1분에 받는 HTTP 요청 수 |
 | `HOST` | `127.0.0.1`. Docker 이미지에서는 `0.0.0.0` |
-| `PUBLIC_HOST` | 없음. 배포한 서버의 호스트 이름(`https://` 없이). Render에서는 자동으로 정해진다 |
+| `PUBLIC_HOST` | 없음. 배포한 서버의 호스트 이름(`https://` 없이). 있어야 OAuth가 켜진다. Render에서는 자동으로 정해진다 |
 
 ## Upstash 준비
 
@@ -54,7 +54,7 @@ npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나�
 
 | 하는 일 | Redis 명령 수 |
 | --- | --- |
-| 모든 HTTP 요청의 API 키 확인과 요청 제한 | 3 |
+| 모든 HTTP 요청의 API 키 확인과 요청 제한 | 3(OAuth로 연결한 앱은 4) |
 | 메모 저장 | 5 + 태그 수 |
 | 메모 읽기 | 2 |
 | 목록 | 2 + 돌려준 메모 수(태그로 찾으면 2 더) |
@@ -72,14 +72,37 @@ npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나�
 
 `main`에 머지하면 CI가 통과한 뒤 자동으로 다시 배포됩니다.
 무료 서비스는 15분 동안 요청이 없으면 잠들고, 다음 요청 때 깨어나는 데 1분쯤 걸립니다. 처음 연결이 실패하면 잠시 뒤 다시 시도하세요.
-직접 만든 도메인을 붙이면 Render의 환경 변수에 `PUBLIC_HOST`를 그 도메인으로 추가하세요. 그때부터 `onrender.com` 주소로는 접속할 수 없습니다.
+직접 만든 도메인을 붙이면 Render의 환경 변수에 `PUBLIC_HOST`를 그 도메인으로 추가하세요. 그때부터 `onrender.com` 주소로는 접속할 수 없고, Claude 앱과 ChatGPT는 새 주소로 다시 연결해야 합니다.
 
 다른 곳에는 [Dockerfile](Dockerfile)로 배포할 수 있습니다. `REDIS_URL`, `MEMO_ENCRYPTION_KEY`, `PUBLIC_HOST`를 설정하고, API 키가 노출되지 않도록 반드시 HTTPS를 처리하는 프록시 뒤에 두세요.
 
 ## AI 연결
 
 주소는 `https://<서버 주소>/mcp`입니다. 내 컴퓨터에서 켠 서버라면 `http://127.0.0.1:3000/mcp`를 씁니다.
-Claude 앱과 ChatGPT는 OAuth가 필요해서 아직 연결할 수 없습니다(백로그 8번).
+Claude 앱과 ChatGPT는 [배포](#배포)한 서버에만 연결할 수 있습니다. 두 앱은 인터넷에서 서버에 접속하고, 서버도 `PUBLIC_HOST`가 정해져 있을 때만 OAuth를 켭니다.
+
+### Claude 앱
+
+1. `npm run api-key -- create claude-app`으로 [API 키](#api-키)를 만듭니다.
+2. [커넥터 설정](https://claude.ai/customize/connectors)에서 **Add > Add custom connector**를 누르고 `https://<서버 주소>/mcp`를 넣습니다.
+3. 로그인 방식은 **OAuth**, 클라이언트는 **Automatic registration (DCR)**로 두고 추가한 뒤 연결합니다.
+4. 메모장 연결 화면이 열리면 1의 키를 넣고 **허용**을 누릅니다.
+
+### ChatGPT
+
+1. `npm run api-key -- create chatgpt`로 API 키를 만듭니다.
+2. 웹에서 [플러그인](https://chatgpt.com/plugins)의 더하기 버튼 > **Add custom MCP server**를 누르고 `https://<서버 주소>/mcp`를 넣습니다.
+3. 인증은 **OAuth**로, 클라이언트 등록은 DCR(동적 등록)로 둡니다. 플러그인을 만들고 설치합니다.
+4. 메모장 연결 화면이 열리면 1의 키를 넣고 **허용**을 누릅니다.
+
+두 앱의 메뉴 이름은 바뀔 수 있습니다. 요금제에 따라 메뉴가 없을 수도 있습니다.
+
+### OAuth 연결이 하는 일
+
+- 앱에는 API 키가 아니라 1시간짜리 토큰을 주고, 앱이 알아서 새로 받습니다. 90일 동안 쓰지 않으면 다시 연결해야 합니다.
+- 토큰으로는 `/mcp`만 쓸 수 있고 `/backup`은 쓸 수 없습니다. Redis에는 토큰의 해시만 저장합니다.
+- 연결할 때 넣은 API 키를 폐기하면 그 앱도 바로 끊깁니다. 사용 기록과 요청 제한도 그 키의 이름으로 셉니다.
+- 연결 허용은 Claude와 ChatGPT의 정해진 주소로만 돌아갑니다. 다른 앱은 등록할 수 없습니다.
 
 ### Claude Code
 
@@ -111,7 +134,7 @@ claude mcp list         # memo가 Connected로 나오면 됩니다
 
 ## API 키
 
-모든 요청에 `Authorization: Bearer <API 키>` 헤더가 필요합니다. AI마다 키를 따로 만들면 하나만 골라 폐기할 수 있습니다.
+모든 요청에 `Authorization: Bearer <API 키>` 헤더가 필요합니다. Claude 앱과 ChatGPT는 [OAuth](#oauth-연결이-하는-일)로 받은 토큰을 대신 보냅니다. AI마다 키를 따로 만들면 하나만 골라 폐기할 수 있습니다.
 
 ```sh
 npm run api-key -- create claude-code   # 키를 한 번만 보여 줍니다

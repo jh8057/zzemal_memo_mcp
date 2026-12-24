@@ -11,6 +11,7 @@ import { backupLines, parseBackup } from '../src/backup-format.js';
 import { createHttpServer } from '../src/http.js';
 import type { MemoCipher } from '../src/memo-cipher.js';
 import { MemoStore } from '../src/memo-store.js';
+import { OAuthStore } from '../src/oauth-store.js';
 import { UsageLog } from '../src/usage-log.js';
 import { connectTestRedis, randomCipher } from './helpers.js';
 
@@ -35,6 +36,12 @@ afterEach(async () => {
   await db.close();
 });
 
+function memoServer(apiKeys: ApiKeys) {
+  const { redis, prefix } = db;
+  const oauth = new OAuthStore(redis, { prefix });
+  return createHttpServer({ store, apiKeys, oauth, usage: new UsageLog(redis, { prefix }) });
+}
+
 async function listen(server: Server) {
   servers.push(server);
   server.listen(0, '127.0.0.1');
@@ -56,7 +63,7 @@ test('backs up through the server and restores after everything is lost', async 
 
   const apiKeys = new ApiKeys(db.redis, { prefix: db.prefix });
   const apiKey = await apiKeys.create('backup');
-  const serverUrl = await listen(createHttpServer(store, apiKeys, new UsageLog(db.redis, { prefix: db.prefix })));
+  const serverUrl = await listen(memoServer(apiKeys));
   const now = new Date('2026-01-02T03:04:05.678Z');
   const { file, count } = await downloadBackup({ serverUrl, apiKey, directory, now });
 
@@ -143,7 +150,7 @@ test('drops the connection when the export fails halfway', async () => {
   await redis.zAdd(`${db.prefix}memos`, { score: Date.now(), value: 'broken' });
   await redis.set(`${db.prefix}memo:broken`, 'x');
 
-  const serverUrl = await listen(createHttpServer(store, apiKeys, new UsageLog(db.redis, { prefix: db.prefix })));
+  const serverUrl = await listen(memoServer(apiKeys));
   await expect(downloadBackup({ serverUrl, apiKey, directory })).rejects.toThrow();
   expect(await readdir(directory)).toEqual([]);
 });

@@ -3,6 +3,7 @@ import { fail } from './fail.js';
 import { createHttpServer, parsePublicHost } from './http.js';
 import { parseEncryptionKey } from './memo-cipher.js';
 import { MemoStore } from './memo-store.js';
+import { OAuthStore } from './oauth-store.js';
 import { connectRedis } from './redis.js';
 import { UsageLog } from './usage-log.js';
 
@@ -19,12 +20,13 @@ async function main() {
   const requestsPerMinute = parseRateLimit(process.env.RATE_LIMIT_PER_MINUTE);
   const redis = await connectRedis();
 
-  const server = createHttpServer(
-    new MemoStore(redis, cipher),
-    new ApiKeys(redis, { requestsPerMinute }),
-    new UsageLog(redis),
-    { publicHost },
-  );
+  const server = createHttpServer({
+    store: new MemoStore(redis, cipher),
+    apiKeys: new ApiKeys(redis, { requestsPerMinute }),
+    oauth: new OAuthStore(redis),
+    usage: new UsageLog(redis),
+    publicHost,
+  });
   server.on('error', fail);
   server.listen(port, host, () => console.log(`memo server: http://${host}:${port}/mcp`));
 

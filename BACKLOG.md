@@ -32,7 +32,7 @@ TypeScript로 만들고, 메모는 Redis에 저장한다(실제 저장소는 Ups
 
 ## 2주차
 
-- [ ] 8. Claude 앱과 ChatGPT 연결을 위한 OAuth
+- [x] 8. Claude 앱과 ChatGPT 연결을 위한 OAuth
 
 ## 추가 기능
 

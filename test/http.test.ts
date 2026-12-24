@@ -8,6 +8,7 @@ import { ApiKeys } from '../src/api-keys.js';
 import { parseBackup } from '../src/backup-format.js';
 import { createHttpServer, parsePublicHost } from '../src/http.js';
 import { MemoStore } from '../src/memo-store.js';
+import { OAuthStore } from '../src/oauth-store.js';
 import { createRedis } from '../src/redis.js';
 import { UsageLog } from '../src/usage-log.js';
 import { connectTestRedis, randomCipher } from './helpers.js';
@@ -18,15 +19,17 @@ let port: number;
 let client: Client;
 let apiKeys: ApiKeys;
 let apiKey: string;
+let oauth: OAuthStore;
 let usage: UsageLog;
 
 beforeEach(async () => {
   db = await connectTestRedis();
   apiKeys = new ApiKeys(db.redis, { prefix: db.prefix, requestsPerMinute: 20 });
   apiKey = await apiKeys.create('test');
+  oauth = new OAuthStore(db.redis, { prefix: db.prefix });
   usage = new UsageLog(db.redis, { prefix: db.prefix });
   const store = new MemoStore(db.redis, randomCipher(), { prefix: db.prefix });
-  http = createHttpServer(store, apiKeys, usage);
+  http = createHttpServer({ store, apiKeys, oauth, usage });
   http.listen(0, '127.0.0.1');
   await once(http, 'listening');
   port = (http.address() as AddressInfo).port;
@@ -117,7 +120,7 @@ test('rejects foreign Host and Origin headers and unknown paths', async () => {
 
 test('accepts its public hostname, but no other, and still asks for an API key', async () => {
   const store = new MemoStore(db.redis, randomCipher(), { prefix: db.prefix });
-  const deployed = createHttpServer(store, apiKeys, usage, { publicHost: 'memo.example' });
+  const deployed = createHttpServer({ store, apiKeys, oauth, usage, publicHost: 'memo.example' });
   deployed.listen(0, '127.0.0.1');
   await once(deployed, 'listening');
   const { port: publicPort } = deployed.address() as AddressInfo;
@@ -132,11 +135,12 @@ test('accepts its public hostname, but no other, and still asks for an API key',
 
 test('answers the health check without an API key, a known Host or Redis', async () => {
   const redis = createRedis('redis://127.0.0.1:1');
-  const offline = createHttpServer(
-    new MemoStore(redis, randomCipher()),
-    new ApiKeys(redis),
-    new UsageLog(redis),
-  );
+  const offline = createHttpServer({
+    store: new MemoStore(redis, randomCipher()),
+    apiKeys: new ApiKeys(redis),
+    oauth: new OAuthStore(redis),
+    usage: new UsageLog(redis),
+  });
   offline.listen(0, '127.0.0.1');
   await once(offline, 'listening');
   const { port: offlinePort } = offline.address() as AddressInfo;
@@ -190,11 +194,12 @@ test('answers 429 with Retry-After once a key is over its limit', async () => {
 
 test('answers 503 when Redis is unavailable', async () => {
   const redis = createRedis('redis://127.0.0.1:1');
-  const broken = createHttpServer(
-    new MemoStore(redis, randomCipher()),
-    new ApiKeys(redis),
-    new UsageLog(redis),
-  );
+  const broken = createHttpServer({
+    store: new MemoStore(redis, randomCipher()),
+    apiKeys: new ApiKeys(redis),
+    oauth: new OAuthStore(redis),
+    usage: new UsageLog(redis),
+  });
   broken.listen(0, '127.0.0.1');
   await once(broken, 'listening');
   const { port: brokenPort } = broken.address() as AddressInfo;
