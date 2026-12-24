@@ -3,7 +3,7 @@ import { fail } from './fail.js';
 import { createHttpServer, parsePublicHost } from './http.js';
 import { parseEncryptionKey } from './memo-cipher.js';
 import { MemoStore } from './memo-store.js';
-import { createRedis } from './redis.js';
+import { connectRedis } from './redis.js';
 import { UsageLog } from './usage-log.js';
 
 async function main() {
@@ -17,8 +17,7 @@ async function main() {
     process.env.MEMO_PREVIOUS_ENCRYPTION_KEY,
   );
   const requestsPerMinute = parseRateLimit(process.env.RATE_LIMIT_PER_MINUTE);
-  const redis = createRedis(process.env.REDIS_URL ?? 'redis://127.0.0.1:6379');
-  await redis.connect();
+  const redis = await connectRedis();
 
   const server = createHttpServer(
     new MemoStore(redis, cipher),

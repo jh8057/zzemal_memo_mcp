@@ -1,6 +1,6 @@
 import { ApiKeys } from '../api-keys.js';
 import { fail } from '../fail.js';
-import { createRedis } from '../redis.js';
+import { connectRedis } from '../redis.js';
 
 const USAGE = 'usage: api-key create <name> | list | revoke <name>';
 
@@ -11,8 +11,7 @@ async function main() {
     (action === 'list' ? name === undefined : ['create', 'revoke'].includes(action ?? '') && name);
   if (!valid) throw new Error(USAGE);
 
-  const redis = createRedis(process.env.REDIS_URL ?? 'redis://127.0.0.1:6379');
-  await redis.connect();
+  const redis = await connectRedis();
   const apiKeys = new ApiKeys(redis);
 
   if (action === 'create') {

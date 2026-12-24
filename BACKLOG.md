@@ -3,7 +3,7 @@
 ## 목표
 
 Claude, ChatGPT, Gemini, Claude Code가 같은 기억을 쓰는 개인용 공용 메모장 원격 MCP 서버를 만든다.
-TypeScript로 만들고, 메모는 Redis에 저장한다(배포는 Upstash 예정).
+TypeScript로 만들고, 메모는 Redis에 저장한다(실제 저장소는 Upstash).
 
 ## 설계 원칙
 
