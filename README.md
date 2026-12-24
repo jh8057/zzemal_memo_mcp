@@ -19,9 +19,12 @@ npm run typecheck
 npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나면 그 키만 지웁니다
 ```
 
+환경 변수는 저장소 폴더의 `.env` 파일에 적어도 됩니다. `npm run`의 `dev`, `start`, `api-key`, `restore`, `rotate-key`, `usage`가 이 파일을 읽고, 셸에 설정한 값이 있으면 그 값을 먼저 씁니다.
+`npm test`는 `.env`를 읽지 않으므로 Upstash에 쓰지 않습니다. 셸에서 `REDIS_URL`을 Upstash 주소로 `export`한 채 테스트하지는 마세요.
+
 | 환경 변수 | 기본값 |
 | --- | --- |
-| `REDIS_URL` | `redis://127.0.0.1:6379` |
+| `REDIS_URL` | `redis://127.0.0.1:6379`. [Upstash](#upstash-준비)는 `rediss://`로 시작하는 주소 |
 | `PORT` | `3000` |
 | `MEMO_ENCRYPTION_KEY` | 없음(필수). `<키 버전>:<32바이트 키의 base64>` |
 | `MEMO_PREVIOUS_ENCRYPTION_KEY` | 없음. [키를 교체](#암호화-키-교체)하는 동안에만 넣는 이전 키 |
@@ -29,15 +32,43 @@ npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나�
 | `HOST` | `127.0.0.1`. Docker 이미지에서는 `0.0.0.0` |
 | `PUBLIC_HOST` | 없음. 배포한 서버의 호스트 이름(`https://` 없이). Render에서는 자동으로 정해진다 |
 
+## Upstash 준비
+
+메모는 [Upstash](https://upstash.com) Redis에 저장합니다. 서버를 어디서 켜든 이 준비는 같습니다.
+
+1. Upstash에서 Redis 데이터베이스를 만듭니다. 지역은 서버와 가까울수록 좋습니다. **Eviction은 꺼 둡니다**(기본값). 켜면 용량이 찼을 때 오래된 메모가 지워집니다.
+2. 데이터베이스 화면의 Connect에서 TCP 주소를 복사합니다. `rediss://`로 시작해야 합니다. REST 주소(`https://`)와 토큰은 쓰지 않습니다.
+3. 암호화 키를 만들어 비밀 저장소에 보관합니다: `echo "1:$(openssl rand -base64 32)"`
+4. 내 컴퓨터의 저장소 폴더에서 `npm ci`를 실행하고, `.env` 파일을 만들어 `chmod 600 .env`로 잠급니다. 이 파일은 git에 올라가지 않습니다.
+
+   ```sh
+   REDIS_URL=             # 2의 주소. 비밀번호가 들어 있습니다
+   MEMO_ENCRYPTION_KEY=   # 3의 키
+   ```
+
+5. `npm run api-key -- create <이름>`으로 [API 키](#api-키)를 만듭니다. 키가 나오면 Upstash에 연결된 것입니다. AI마다 하나씩 만드세요.
+
+서버를 내 컴퓨터에서 쓴다면 `npm run build && npm start`로 켜고 바로 [AI를 연결](#ai-연결)하면 됩니다.
+
+무료 한도는 저장 용량 250MB, 월 50만 명령입니다([요금](https://upstash.com/docs/redis/overall/billing)). 이 서버는 대략 이만큼 씁니다.
+
+| 하는 일 | Redis 명령 수 |
+| --- | --- |
+| 모든 HTTP 요청의 API 키 확인과 요청 제한 | 3 |
+| 메모 저장 | 5 + 태그 수 |
+| 메모 읽기 | 2 |
+| 목록 | 2 + 돌려준 메모 수(태그로 찾으면 2 더) |
+| 백업 | 2 + 전체 메모 수 |
+
+연결을 유지하려고 10초마다 보내는 `PING`은 요금에 들어가지 않습니다.
+
 ## 배포
 
-[render.yaml](render.yaml)은 [Render](https://render.com) 무료 웹 서비스와 [Upstash](https://upstash.com) Redis에 맞춘 설정입니다.
+[render.yaml](render.yaml)은 [Render](https://render.com) 무료 웹 서비스에 맞춘 설정입니다.
 
-1. Upstash에서 Redis 데이터베이스를 만들고 `rediss://`로 시작하는 접속 주소를 복사합니다. 두 서비스의 지역은 가까울수록 좋습니다(`render.yaml`은 싱가포르).
-2. 암호화 키를 만들어 비밀 저장소에 보관합니다: `echo "1:$(openssl rand -base64 32)"`
-3. Render에서 **New > Blueprint**로 이 저장소를 연결하고, `REDIS_URL`과 `MEMO_ENCRYPTION_KEY`에 위의 값을 넣습니다.
-4. 내 컴퓨터에서 `REDIS_URL`을 Upstash 주소로 설정하고 [API 키](#api-키)를 만듭니다. AI마다 하나씩 만드세요.
-5. `https://<서비스 이름>.onrender.com/healthz`를 열어 `ok`가 나오면 [AI를 연결](#ai-연결)합니다.
+1. [Upstash를 준비](#upstash-준비)합니다. `render.yaml`의 지역은 싱가포르입니다.
+2. Render에서 **New > Blueprint**로 이 저장소를 연결하고, `REDIS_URL`과 `MEMO_ENCRYPTION_KEY`에 `.env`와 같은 값을 넣습니다.
+3. `https://<서비스 이름>.onrender.com/healthz`를 열어 `ok`가 나오면 [AI를 연결](#ai-연결)합니다.
 
 `main`에 머지하면 CI가 통과한 뒤 자동으로 다시 배포됩니다.
 무료 서비스는 15분 동안 요청이 없으면 잠들고, 다음 요청 때 깨어나는 데 1분쯤 걸립니다. 처음 연결이 실패하면 잠시 뒤 다시 시도하세요.

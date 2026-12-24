@@ -3,14 +3,14 @@
   "version": "0.1.0",
   "scripts": {
     "test": "vitest run",
-    "dev": "tsx watch src/index.ts",
+    "dev": "tsx watch --env-file-if-exists=.env src/index.ts",
     "build": "tsc -p tsconfig.build.json",
-    "start": "node dist/index.js",
-    "api-key": "tsx src/commands/api-key.ts",
+    "start": "node --env-file-if-exists=.env dist/index.js",
+    "api-key": "tsx --env-file-if-exists=.env src/commands/api-key.ts",
     "backup": "tsx src/commands/backup.ts",
-    "restore": "tsx src/commands/restore.ts",
-    "rotate-key": "tsx src/commands/rotate-key.ts",
-    "usage": "tsx src/commands/usage.ts",
+    "restore": "tsx --env-file-if-exists=.env src/commands/restore.ts",
+    "rotate-key": "tsx --env-file-if-exists=.env src/commands/rotate-key.ts",
+    "usage": "tsx --env-file-if-exists=.env src/commands/usage.ts",
     "typecheck": "tsc"
   },
   "repository": {

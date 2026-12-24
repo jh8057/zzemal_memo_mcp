@@ -80,11 +80,11 @@ export class ApiKeys {
 
     const seconds = Math.floor(this.#now().getTime() / 1000);
     const rateKey = `${this.#prefix}rate:${hash}:${Math.floor(seconds / WINDOW_SECONDS)}`;
-    const [count] = await this.#redis
-      .multi()
-      .incr(rateKey)
-      .expire(rateKey, WINDOW_SECONDS * 2)
-      .execTyped();
+    // Not a transaction: this runs on every request, and Upstash bills MULTI and EXEC as well.
+    const [count] = await Promise.all([
+      this.#redis.incr(rateKey),
+      this.#redis.expire(rateKey, WINDOW_SECONDS * 2),
+    ]);
     if (count > this.#requestsPerMinute) {
       return {
         status: 'rate-limited',
