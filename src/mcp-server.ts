@@ -10,6 +10,11 @@ const MAX_TAG_LENGTH = 100;
 
 const memoId = z.uuid().describe('Memo id returned by memo_save or memo_list');
 
+const memoContent = z
+  .string()
+  .max(MAX_CONTENT_LENGTH)
+  .refine((value) => value.trim() !== '', 'content must not be blank');
+
 const memoTag = z
   .string()
   .max(MAX_TAG_LENGTH)
@@ -41,11 +46,7 @@ export function createMemoServer(store: MemoStore, usage: UsageLog, client: stri
       description:
         "Save a new memo to the user's shared notebook, which their other AI assistants also read. Returns the memo id.",
       inputSchema: z.object({
-        content: z
-          .string()
-          .max(MAX_CONTENT_LENGTH)
-          .refine((value) => value.trim() !== '', 'content must not be blank')
-          .describe('Full text of the memo'),
+        content: memoContent.describe('Full text of the memo'),
         tags: z
           .array(memoTag)
           .max(MAX_TAGS)
@@ -57,11 +58,52 @@ export function createMemoServer(store: MemoStore, usage: UsageLog, client: stri
     ({ content, tags }) => {
       const entry: Pick<UsageEntry, 'action' | 'memoId'> = { action: 'memo_save' };
       return logged(entry, async () => {
-        const { id, createdAt } = await store.save(content, tags);
+        const { id, createdAt, updatedAt } = await store.save(content, tags);
         entry.memoId = id;
-        return json({ id, createdAt });
+        return json({ id, createdAt, updatedAt });
       });
     },
+  );
+
+  server.registerTool(
+    'memo_update',
+    {
+      title: 'Update memo',
+      description:
+        'Change the text or tags of one memo and keep its id. Read the memo first and pass its updatedAt. If another AI changed the memo since then, nothing is changed and you must read it again. The old text is not kept.',
+      inputSchema: z
+        .object({
+          id: memoId,
+          updatedAt: z.iso
+            .datetime()
+            .describe('The updatedAt you got when you last read, listed or saved this memo'),
+          content: memoContent
+            .optional()
+            .describe('New full text, replacing all of the old text. Omit to keep the text'),
+          tags: z
+            .array(memoTag)
+            .max(MAX_TAGS)
+            .optional()
+            .describe('New tags, replacing all old tags. [] removes them. Omit to keep the tags'),
+        })
+        .refine(
+          ({ content, tags }) => content !== undefined || tags !== undefined,
+          'pass content, tags or both',
+        ),
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    },
+    ({ id, updatedAt, content, tags }) =>
+      logged({ action: 'memo_update', memoId: id }, async () => {
+        const result = await store.update(id, updatedAt, { content, tags });
+        if (result.status === 'not-found') return notFound(id);
+        if (result.status === 'conflict') {
+          return failed(
+            `Memo ${id} was changed after you read it, so nothing was updated. Read it again with memo_read, then retry with the new updatedAt.`,
+          );
+        }
+        const { memo } = result;
+        return json({ id, createdAt: memo.createdAt, updatedAt: memo.updatedAt });
+      }),
   );
 
   server.registerTool(
@@ -95,12 +137,13 @@ export function createMemoServer(store: MemoStore, usage: UsageLog, client: stri
       logged({ action: 'memo_list' }, async () => {
         const memos = await store.list(limit, tag);
         return json({
-          memos: memos.map(({ id, content, tags, createdAt }) => {
+          memos: memos.map(({ id, content, tags, createdAt, updatedAt }) => {
             // Split by code point so that an emoji is never cut in half.
             const characters = Array.from(content);
             return {
               id,
               createdAt,
+              updatedAt,
               tags,
               preview: characters.slice(0, PREVIEW_LENGTH).join(''),
               truncated: characters.length > PREVIEW_LENGTH,
@@ -137,5 +180,9 @@ function json(value: unknown): CallToolResult {
 }
 
 function notFound(id: string): CallToolResult {
-  return { content: [{ type: 'text', text: `Memo not found: ${id}` }], isError: true };
+  return failed(`Memo not found: ${id}`);
+}
+
+function failed(text: string): CallToolResult {
+  return { content: [{ type: 'text', text }], isError: true };
 }

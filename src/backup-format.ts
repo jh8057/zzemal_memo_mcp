@@ -7,14 +7,17 @@ import { z } from 'zod';
 const header = z.object({ format: z.literal('zzemal-memo-backup'), version: z.literal(1) });
 const footer = z.object({ end: z.literal(true), count: z.number().int() });
 
-/** One memo exactly as Redis stores it. */
-const memoRecord = z.object({
-  id: z.uuid(),
-  createdAt: z.iso.datetime(),
-  keyVersion: z.number().int().positive(),
-  tagHashes: z.array(z.string().regex(/^[0-9a-f]{64}$/)),
-  data: z.base64(),
-});
+/** One memo as Redis stores it. Backups from before memos could be edited have no updatedAt. */
+const memoRecord = z
+  .object({
+    id: z.uuid(),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime().optional(),
+    keyVersion: z.number().int().positive(),
+    tagHashes: z.array(z.string().regex(/^[0-9a-f]{64}$/)),
+    data: z.base64(),
+  })
+  .transform((record) => ({ ...record, updatedAt: record.updatedAt ?? record.createdAt }));
 export type MemoRecord = z.infer<typeof memoRecord>;
 
 export async function* backupLines(records: AsyncIterable<MemoRecord>): AsyncGenerator<string> {

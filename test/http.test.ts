@@ -52,31 +52,66 @@ async function call(name: string, args: Record<string, unknown>) {
   return { isError: result.isError === true, text: block.text };
 }
 
-test('exposes the four memo tools', async () => {
+test('exposes the memo tools', async () => {
   const { tools } = await client.listTools();
   expect(tools.map((tool) => tool.name).sort()).toEqual([
     'memo_delete',
     'memo_list',
     'memo_read',
     'memo_save',
+    'memo_update',
   ]);
 });
 
 test('saves, lists, reads and deletes a memo', async () => {
   const content = '가'.repeat(199) + '🥛끝';
-  const { id, createdAt } = JSON.parse((await call('memo_save', { content, tags: ['장보기'] })).text);
+  const saved = JSON.parse((await call('memo_save', { content, tags: ['장보기'] })).text);
+  const { id, createdAt, updatedAt } = saved;
+  expect(updatedAt).toBe(createdAt);
 
   expect(JSON.parse((await call('memo_list', {})).text)).toEqual({
-    memos: [{ id, createdAt, tags: ['장보기'], preview: '가'.repeat(199) + '🥛', truncated: true }],
+    memos: [
+      {
+        id,
+        createdAt,
+        updatedAt,
+        tags: ['장보기'],
+        preview: '가'.repeat(199) + '🥛',
+        truncated: true,
+      },
+    ],
   });
   expect(JSON.parse((await call('memo_read', { id })).text)).toEqual({
     id,
     content,
     tags: ['장보기'],
     createdAt,
+    updatedAt,
   });
   expect(JSON.parse((await call('memo_delete', { id })).text)).toEqual({ id, deleted: true });
   expect((await call('memo_read', { id })).isError).toBe(true);
+});
+
+test('updates a memo once per updatedAt', async () => {
+  const saved = JSON.parse((await call('memo_save', { content: 'a', tags: ['x'] })).text);
+  const { id, createdAt } = saved;
+  const args = { id, updatedAt: saved.updatedAt, content: 'b' };
+
+  const updated = JSON.parse((await call('memo_update', args)).text);
+  expect(updated).toEqual({ id, createdAt, updatedAt: expect.any(String) });
+  expect(updated.updatedAt).not.toBe(saved.updatedAt);
+  const memo = { id, content: 'b', tags: ['x'], createdAt, updatedAt: updated.updatedAt };
+  expect(JSON.parse((await call('memo_read', { id })).text)).toEqual(memo);
+
+  const conflict = await call('memo_update', args);
+  expect(conflict.isError).toBe(true);
+  expect(conflict.text).toContain('memo_read');
+  const { updatedAt } = updated;
+  expect((await call('memo_update', { id, updatedAt })).text).toContain('pass content, tags or both');
+  expect((await call('memo_update', { id, updatedAt, content: ' ' })).isError).toBe(true);
+  expect((await call('memo_update', { id, content: 'c' })).isError).toBe(true);
+  expect((await call('memo_update', { ...args, id: randomUUID() })).text).toContain('not found');
+  expect(JSON.parse((await call('memo_read', { id })).text)).toEqual(memo);
 });
 
 test('lists only the memos with the given tag', async () => {

@@ -63,7 +63,13 @@ test('stores only ciphertext and the key version in Redis', async () => {
   expect(dump).not.toContain('비밀');
 
   const fields = await db.redis.hGetAll(`${db.prefix}memo:${id}`);
-  expect(Object.keys(fields).sort()).toEqual(['createdAt', 'data', 'keyVersion', 'tagHashes']);
+  expect(Object.keys(fields).sort()).toEqual([
+    'createdAt',
+    'data',
+    'keyVersion',
+    'tagHashes',
+    'updatedAt',
+  ]);
   expect(fields.keyVersion).toBe('1');
   expect(Buffer.from(fields.data!, 'base64').includes('plaintext-marker')).toBe(false);
 });
@@ -108,4 +114,90 @@ test('delete also removes the memo from its tags', async () => {
 
   await store.delete(kept.id);
   expect(await db.keys()).toEqual([]);
+});
+
+test('update changes only what is given and keeps the id, creation time and order', async () => {
+  const first = await store.save('first', ['a']);
+  const second = await store.save('second');
+
+  const edited = { ...first, content: 'edited', updatedAt: '2026-01-01T00:00:03.000Z' };
+  expect(await store.update(first.id, first.updatedAt, { content: 'edited' })).toEqual({
+    status: 'updated',
+    memo: edited,
+  });
+  expect(await store.list(10)).toEqual([second, edited]);
+
+  const retagged = { ...edited, tags: ['b', '회의'], updatedAt: '2026-01-01T00:00:04.000Z' };
+  const tags = ['b', ' 회의 '.normalize('NFD'), 'b'];
+  expect(await store.update(first.id, edited.updatedAt, { tags })).toEqual({
+    status: 'updated',
+    memo: retagged,
+  });
+  expect(await store.read(first.id)).toEqual(retagged);
+});
+
+test('an updated memo is found by its new tags only and can be deleted completely', async () => {
+  const memo = await store.save('memo', ['old', 'kept']);
+  const result = await store.update(memo.id, memo.updatedAt, { tags: ['kept', 'new'] });
+  const updated = await store.read(memo.id);
+
+  expect(result).toEqual({ status: 'updated', memo: updated });
+  expect(await store.list(10, 'old')).toEqual([]);
+  expect(await store.list(10, 'kept')).toEqual([updated]);
+  expect(await store.list(10, 'new')).toEqual([updated]);
+
+  await store.update(memo.id, updated!.updatedAt, { tags: [] });
+  expect(await store.list(10, 'kept')).toEqual([]);
+  expect(await store.delete(memo.id)).toBe(true);
+  expect(await db.keys()).toEqual([]);
+});
+
+test('update refuses an outdated updatedAt and unknown memos', async () => {
+  const memo = await store.save('memo');
+  await store.update(memo.id, memo.updatedAt, { content: 'newer' });
+
+  expect(await store.update(memo.id, memo.updatedAt, { content: 'x' })).toEqual({ status: 'conflict' });
+  expect((await store.read(memo.id))?.content).toBe('newer');
+  expect(await store.update(randomUUID(), memo.updatedAt, { content: 'x' })).toEqual({
+    status: 'not-found',
+  });
+});
+
+test('only one of several simultaneous updates succeeds, even within one millisecond', async () => {
+  const now = () => new Date('2026-01-01T00:00:00Z');
+  const frozen = new MemoStore(db.redis, cipher, { prefix: db.prefix, now });
+  const { id, updatedAt } = await frozen.save('memo');
+  const results = await Promise.all(
+    Array.from({ length: 20 }, (_, i) =>
+      frozen.update(id, updatedAt, { content: `edit ${i}`, tags: [`tag ${i}`] }),
+    ),
+  );
+
+  const updated = results.filter((result) => result.status === 'updated');
+  expect(updated).toHaveLength(1);
+  expect(results.filter(({ status }) => status === 'conflict')).toHaveLength(19);
+  expect(await frozen.list(10)).toEqual([updated[0]!.memo]);
+  // The memo, the index and one tag set.
+  expect(await db.keys()).toHaveLength(3);
+});
+
+test('a memo deleted while it is updated stays deleted', async () => {
+  const memos = [];
+  for (let i = 0; i < 40; i++) memos.push(await store.save(`memo ${i}`, ['a']));
+  const [deleted] = await Promise.all([
+    Promise.all(memos.map(({ id }) => store.delete(id))),
+    Promise.all(memos.map(({ id, updatedAt }) => store.update(id, updatedAt, { tags: ['b'] }))),
+  ]);
+
+  expect(deleted.every(Boolean)).toBe(true);
+  expect(await db.keys()).toEqual([]);
+});
+
+test('memos from before edits existed can be read and updated', async () => {
+  const memo = await store.save('old memo');
+  await db.redis.hDel(`${db.prefix}memo:${memo.id}`, 'updatedAt');
+
+  expect(await store.read(memo.id)).toEqual({ ...memo, updatedAt: memo.createdAt });
+  const result = await store.update(memo.id, memo.createdAt, { content: 'edited' });
+  expect(result.status).toBe('updated');
 });

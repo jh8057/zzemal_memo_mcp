@@ -52,6 +52,7 @@ test('backs up through the server and restores after everything is lost', async 
   // More than one export batch.
   for (let i = 0; i < 101; i++) await store.save(`plain ${i}`);
   const tagged = await store.save('plaintext-marker 비밀', ['a', 'b']);
+  await store.update(tagged.id, tagged.updatedAt, { tags: ['b', 'c'] });
   const before = await store.list(200);
 
   const apiKeys = new ApiKeys(db.redis, { prefix: db.prefix });
@@ -70,7 +71,8 @@ test('backs up through the server and restores after everything is lost', async 
   await db.redis.del(await db.keys());
   expect(await store.importRecords(parseBackup(text))).toEqual({ restored: 102, skipped: 0 });
   expect(await store.list(200)).toEqual(before);
-  expect(await store.list(10, 'b')).toEqual([tagged]);
+  expect(await store.list(10, 'b')).toEqual([before[0]]);
+  expect(before[0]!.updatedAt).not.toBe(tagged.updatedAt);
 });
 
 test('restore keeps existing memos and brings back only missing ones', async () => {
@@ -83,6 +85,16 @@ test('restore keeps existing memos and brings back only missing ones', async () 
   expect(await store.importRecords(records)).toEqual({ restored: 1, skipped: 1 });
   expect(await store.importRecords(records)).toEqual({ restored: 0, skipped: 2 });
   expect(await store.list(10)).toEqual([added, lost, kept]);
+});
+
+test('restores a backup from before memos could be edited', async () => {
+  const memo = await store.save('memo', ['a']);
+  const text = (await backupText()).replace(/"updatedAt":"[^"]*",/, '');
+  expect(text).not.toContain('updatedAt');
+  await store.delete(memo.id);
+
+  await store.importRecords(parseBackup(text));
+  expect(await store.list(10, 'a')).toEqual([memo]);
 });
 
 test('restore writes nothing when one memo cannot be decrypted', async () => {
