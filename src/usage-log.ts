@@ -1,6 +1,9 @@
 import type { Redis } from './redis.js';
 
-/** One use of the server. Never holds memo text or tags, because the log is not encrypted. */
+/**
+ * One use of the server. Never holds memo text, tags or search words, because the log is not
+ * encrypted.
+ */
 export interface UsageEntry {
   /** Name of the API key that was used. */
   client: string;

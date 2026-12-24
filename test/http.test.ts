@@ -59,6 +59,7 @@ test('exposes the memo tools', async () => {
     'memo_list',
     'memo_read',
     'memo_save',
+    'memo_search',
     'memo_update',
   ]);
 });
@@ -123,6 +124,30 @@ test('lists only the memos with the given tag', async () => {
   expect(await ids({ tag: 'work' })).toEqual([id]);
   expect(await ids({ tag: 'wor' })).toEqual([]);
   expect(await ids({})).toHaveLength(2);
+});
+
+test('searches memos and shows the text around the match', async () => {
+  const content = `${'가'.repeat(300)} Needle ${'나'.repeat(300)}`;
+  const saved = JSON.parse((await call('memo_save', { content, tags: ['work'] })).text);
+  await call('memo_save', { content: 'needle' });
+
+  const found = JSON.parse((await call('memo_search', { query: 'needle WORK' })).text);
+  expect(found).toEqual({
+    memos: [
+      {
+        ...saved,
+        tags: ['work'],
+        preview: `${'가'.repeat(49)} Needle ${'나'.repeat(143)}`,
+        truncated: true,
+      },
+    ],
+  });
+  const count = async (args: Record<string, unknown>) =>
+    JSON.parse((await call('memo_search', args)).text).memos.length;
+  expect(await count({ query: 'needle' })).toBe(2);
+  expect(await count({ query: 'needle', limit: 1 })).toBe(1);
+  expect(await count({ query: 'needle', tag: 'work' })).toBe(1);
+  expect((await call('memo_search', { query: ' ' })).isError).toBe(true);
 });
 
 test('reports unknown memos and invalid input as tool errors', async () => {
@@ -260,6 +285,7 @@ test('logs who used what, without any memo text or tag', async () => {
   const saved = await call('memo_save', { content: 'plaintext-marker', tags: ['tag-marker'] });
   const { id } = JSON.parse(saved.text);
   await call('memo_list', { tag: 'tag-marker' });
+  await call('memo_search', { query: 'plaintext-marker', tag: 'tag-marker' });
   await call('memo_read', { id });
   await call('memo_delete', { id });
   await call('memo_read', { id });
@@ -267,13 +293,14 @@ test('logs who used what, without any memo text or tag', async () => {
   await (await fetch(`http://127.0.0.1:${port}/backup`, { headers })).text();
 
   // The backup is logged right after its last byte is sent.
-  await expect.poll(async () => (await usage.list(10)).length).toBe(6);
+  await expect.poll(async () => (await usage.list(10)).length).toBe(7);
   const entries = await usage.list(10);
   expect(entries.map(({ at, ...entry }) => entry)).toEqual([
     { client: 'mac-mini', action: 'backup', ok: true },
     { client: 'test', action: 'memo_read', ok: false, memoId: id },
     { client: 'test', action: 'memo_delete', ok: true, memoId: id },
     { client: 'test', action: 'memo_read', ok: true, memoId: id },
+    { client: 'test', action: 'memo_search', ok: true },
     { client: 'test', action: 'memo_list', ok: true },
     { client: 'test', action: 'memo_save', ok: true, memoId: id },
   ]);

@@ -2,8 +2,11 @@ import { randomUUID } from 'node:crypto';
 import type { MemoRecord } from './backup-format.js';
 import type { MemoCipher } from './memo-cipher.js';
 import type { Redis } from './redis.js';
+import { matchesAll } from './search-text.js';
 
 const EXPORT_BATCH_SIZE = 100;
+/** Smaller, because a search that has found enough does not need the rest of its batch. */
+const SEARCH_BATCH_SIZE = 50;
 
 /**
  * Replaces a memo's ciphertext and tag hashes, unless the memo was deleted or changed meanwhile.
@@ -128,15 +131,32 @@ export class MemoStore {
   /** Newest first. With a tag, only memos that have exactly that tag. */
   async list(limit: number, tag?: string): Promise<Memo[]> {
     const wanted = tag === undefined ? undefined : normalizeTag(tag);
-    const ids =
-      wanted === undefined
-        ? await this.#redis.zRange(this.#indexKey, 0, limit - 1, { REV: true })
-        : await this.#idsWithTag(limit, wanted);
+    return this.#readAll(await this.#newestIds(limit, wanted), wanted);
+  }
+
+  /**
+   * Memos that have every word in their text or tags, newest first. `words` come from searchWords.
+   * Decrypts memo after memo, because an index of the words would reveal the text to Redis.
+   */
+  async search(words: string[], limit: number, tag?: string): Promise<Memo[]> {
+    const wanted = tag === undefined ? undefined : normalizeTag(tag);
+    // All ids at once, so memos saved or deleted meanwhile do not shift the next batch.
+    const ids = await this.#newestIds(undefined, wanted);
+    const found: Memo[] = [];
+    for (let start = 0; start < ids.length && found.length < limit; start += SEARCH_BATCH_SIZE) {
+      const memos = await this.#readAll(ids.slice(start, start + SEARCH_BATCH_SIZE), wanted);
+      found.push(...memos.filter(({ content, tags }) => matchesAll(words, [content, ...tags])));
+    }
+    return found.slice(0, limit);
+  }
+
+  /** Reads the memos in the given order. With a tag, `ids` must come from that tag. */
+  async #readAll(ids: string[], tag: string | undefined): Promise<Memo[]> {
     const memos = await Promise.all(ids.map((id) => this.read(id)));
-    // Between the two reads a memo can be deleted, which gives null, or lose the tag.
+    // Since the ids were read a memo can be deleted, which gives null, or lose the tag.
     return memos
       .filter((memo) => memo !== null)
-      .filter(({ tags }) => wanted === undefined || tags.includes(wanted));
+      .filter(({ tags }) => tag === undefined || tags.includes(tag));
   }
 
   /** Returns false when there was no such memo. */
@@ -259,11 +279,15 @@ export class MemoStore {
     return replaced === 1;
   }
 
-  async #idsWithTag(limit: number, tag: string): Promise<string[]> {
+  /** Without a limit, every id. */
+  async #newestIds(limit: number | undefined, tag: string | undefined): Promise<string[]> {
+    const last = limit === undefined ? -1 : limit - 1;
+    if (tag === undefined) return this.#redis.zRange(this.#indexKey, 0, last, { REV: true });
+
     // One transaction, so a memo moving between the two sets is seen exactly once.
     const transaction = this.#redis.multi();
     for (const hash of this.#cipher.searchHashes(tag)) {
-      transaction.zRangeWithScores(this.#tagKey(hash), 0, limit - 1, { REV: true });
+      transaction.zRangeWithScores(this.#tagKey(hash), 0, last, { REV: true });
     }
     const sets = (await transaction.exec()) as unknown as { value: string; score: number }[][];
     return sets

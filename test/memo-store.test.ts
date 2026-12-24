@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import type { MemoCipher } from '../src/memo-cipher.js';
 import { MemoStore } from '../src/memo-store.js';
+import { searchWords } from '../src/search-text.js';
 import { connectTestRedis, randomCipher } from './helpers.js';
 
 let db: Awaited<ReturnType<typeof connectTestRedis>>;
@@ -200,4 +201,31 @@ test('memos from before edits existed can be read and updated', async () => {
   expect(await store.read(memo.id)).toEqual({ ...memo, updatedAt: memo.createdAt });
   const result = await store.update(memo.id, memo.createdAt, { content: 'edited' });
   expect(result.status).toBe('updated');
+});
+
+test('search finds memos with every word in the text or tags, newest first', async () => {
+  const first = await store.save('Upstash 요금 정리', ['업무']);
+  const second = await store.save('업무 회의: upstash 이전'.normalize('NFD'));
+  await store.save('요금만 있는 메모');
+
+  expect(await store.search(searchWords('UPSTASH 업무'), 10)).toEqual([second, first]);
+  expect(await store.search(searchWords('업무 upstash'), 1)).toEqual([second]);
+  expect(await store.search(searchWords('업무'), 10, '업무')).toEqual([first]);
+  expect(await store.search(searchWords('이전'), 10, '업무')).toEqual([]);
+  expect(await store.search(searchWords('없는말'), 10)).toEqual([]);
+});
+
+test('search reaches old memos, stops once it has enough and leaves nothing in Redis', async () => {
+  const oldest = await store.save('needle oldest', ['a']);
+  for (let i = 0; i < 120; i++) await store.save(`memo ${i}`, ['a']);
+  const newest = await store.save('needle newest', ['a']);
+  const keys = await db.keys();
+
+  expect(await store.search(['needle'], 10)).toEqual([newest, oldest]);
+  expect(await store.search(['needle'], 10, 'a')).toEqual([newest, oldest]);
+  expect((await db.keys()).sort()).toEqual(keys.sort());
+
+  // A search that got as far as this memo would fail.
+  await db.redis.hSet(`${db.prefix}memo:${oldest.id}`, 'data', 'damaged');
+  expect(await store.search(['needle'], 1)).toEqual([newest]);
 });

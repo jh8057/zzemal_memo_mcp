@@ -1,14 +1,16 @@
 import { type CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import type { MemoStore } from './memo-store.js';
+import type { Memo, MemoStore } from './memo-store.js';
+import { previewAround, searchWords } from './search-text.js';
 import type { UsageEntry, UsageLog } from './usage-log.js';
 
 const MAX_CONTENT_LENGTH = 100_000;
 const PREVIEW_LENGTH = 200;
 const MAX_TAGS = 20;
 const MAX_TAG_LENGTH = 100;
+const MAX_QUERY_LENGTH = 200;
 
-const memoId = z.uuid().describe('Memo id returned by memo_save or memo_list');
+const memoId = z.uuid().describe('Memo id returned by memo_save, memo_list or memo_search');
 
 const memoContent = z
   .string()
@@ -136,20 +138,32 @@ export function createMemoServer(store: MemoStore, usage: UsageLog, client: stri
     ({ limit, tag }) =>
       logged({ action: 'memo_list' }, async () => {
         const memos = await store.list(limit, tag);
-        return json({
-          memos: memos.map(({ id, content, tags, createdAt, updatedAt }) => {
-            // Split by code point so that an emoji is never cut in half.
-            const characters = Array.from(content);
-            return {
-              id,
-              createdAt,
-              updatedAt,
-              tags,
-              preview: characters.slice(0, PREVIEW_LENGTH).join(''),
-              truncated: characters.length > PREVIEW_LENGTH,
-            };
-          }),
-        });
+        return json({ memos: memos.map((memo) => summary(memo)) });
+      }),
+  );
+
+  server.registerTool(
+    'memo_search',
+    {
+      title: 'Search memos',
+      description:
+        'Find memos by words in their text or tags, newest first. A memo must contain every word of the query, in any order; case does not matter, and parts of words match too. It does not find synonyms or fix typos, so try other words when nothing is found. The preview shows the text around the first match. When truncated is true, use memo_read for the full text.',
+      inputSchema: z.object({
+        query: z
+          .string()
+          .max(MAX_QUERY_LENGTH)
+          .refine((value) => value.trim() !== '', 'query must not be blank')
+          .describe('Words to look for, separated by spaces'),
+        tag: memoTag.optional().describe('Only memos with exactly this tag (case-sensitive)'),
+        limit: z.number().int().min(1).max(100).default(20).describe('Maximum number of memos'),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    ({ query, tag, limit }) =>
+      logged({ action: 'memo_search' }, async () => {
+        const words = searchWords(query);
+        const memos = await store.search(words, limit, tag);
+        return json({ memos: memos.map((memo) => summary(memo, words)) });
       }),
   );
 
@@ -173,6 +187,11 @@ export function createMemoServer(store: MemoStore, usage: UsageLog, client: stri
   );
 
   return server;
+}
+
+/** Without words, the preview is the start of the text. */
+function summary({ id, content, tags, createdAt, updatedAt }: Memo, words: string[] = []) {
+  return { id, createdAt, updatedAt, tags, ...previewAround(content, words, PREVIEW_LENGTH) };
 }
 
 function json(value: unknown): CallToolResult {
