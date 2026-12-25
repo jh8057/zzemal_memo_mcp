@@ -263,3 +263,19 @@ test('a backup keeps the progress', async () => {
   // Still accepted by the script that compares the stored progress.
   expect(await before.grade(card.id, 'good')).toMatchObject({ status: 'graded' });
 });
+
+test('saves many cards at once and skips questions that exist', async () => {
+  await save(before, 'known');
+  const list = [
+    { question: 'a', answer: 'first a' },
+    { question: ' known ', answer: 'x' },
+    { question: 'b', answer: 'b', deck: 'deck' },
+    { question: 'a', answer: 'second a' },
+  ];
+  expect(await before.saveAll(list)).toEqual({ saved: 2, skipped: 2 });
+  expect(await before.saveAll(list)).toEqual({ saved: 0, skipped: 4 });
+
+  const { cards } = await before.due(10);
+  expect(cards.map(({ answer }) => answer).sort()).toEqual(['answer to known', 'b', 'first a']);
+  expect(await due(before, 10, 'deck')).toEqual(['b']);
+});

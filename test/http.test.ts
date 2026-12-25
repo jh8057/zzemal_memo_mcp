@@ -66,6 +66,7 @@ test('exposes the memo, prompt and card tools', async () => {
     'card_delete',
     'card_due',
     'card_grade',
+    'card_import',
     'card_read',
     'card_save',
     'memo_delete',
@@ -523,4 +524,16 @@ test('saves, reads and deletes a review card, and never logs its text', async ()
   }
   const entries = (await usage.list(10)).map(({ at, ...entry }) => entry);
   expect(entries.at(-1)).toEqual({ client: 'test', action: 'card_save', ok: true, cardId: id });
+});
+
+test('imports up to 100 review cards at once, or none when one is not valid', async () => {
+  const cards = Array.from({ length: 101 }, (_, i) => ({ question: `q ${i}`, answer: '가'.repeat(1000) }));
+  expect((await call('card_import', { cards })).isError).toBe(true);
+  expect((await call('card_import', { cards: [...cards.slice(0, 5), { question: 'x' }] })).isError).toBe(true);
+  expect(JSON.parse((await call('card_due', {})).text).total).toBe(0);
+
+  const imported = await call('card_import', { cards: cards.slice(1) });
+  expect(JSON.parse(imported.text)).toEqual({ saved: 100, skipped: 0 });
+  const again = await call('card_import', { cards: cards.slice(0, 100) });
+  expect(JSON.parse(again.text)).toEqual({ saved: 1, skipped: 99 });
 });

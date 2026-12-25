@@ -160,6 +160,14 @@ export class CardStore {
     return existing === null ? { status: 'saved', card } : { status: 'duplicate', id: existing };
   }
 
+  /** Saves the cards with new questions, and skips the others. Safe to run again. */
+  async saveAll(cards: NewCard[]): Promise<{ saved: number; skipped: number }> {
+    // Redis handles these in order, so of two cards with one question the first is saved.
+    const results = await Promise.all(cards.map((card) => this.save(card)));
+    const saved = results.filter(({ status }) => status === 'saved').length;
+    return { saved, skipped: cards.length - saved };
+  }
+
   async read(id: string): Promise<Card | null> {
     const record = await this.#readRecord(id);
     return record && this.#decrypt(record);

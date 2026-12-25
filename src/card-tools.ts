@@ -15,6 +15,7 @@ import {
 import type { UsageEntry } from './usage-log.js';
 
 const MAX_TEXT_LENGTH = 20_000;
+const MAX_IMPORT = 100;
 
 const cardId = z.uuid().describe('Card id returned by card_due or card_save');
 const deckName = shortText('deck');
@@ -99,6 +100,23 @@ export function registerCardTools(
         return json({ id, createdAt });
       });
     },
+  );
+
+  server.registerTool(
+    'card_import',
+    {
+      title: 'Save many review cards',
+      description: `Save up to ${MAX_IMPORT} review cards at once, as card_save does for one. Cards whose question already exists are skipped. Returns how many were saved and skipped. If the call fails, repeat it with the same cards: none is saved twice.`,
+      inputSchema: z.object({ cards: z.array(newCard).min(1).max(MAX_IMPORT) }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    ({ cards: list }) =>
+      logged({ action: 'card_import' }, async () => json(await cards.saveAll(list))),
   );
 
   server.registerTool(
