@@ -58,7 +58,7 @@ test('the server finds, saves and deletes memos of both keys during a rotation',
   expect((await during.list(10)).memos).toEqual([new2, old2, new1, old1]);
   expect((await during.list(10, { tag: 'work' })).memos).toEqual([new2, old2, new1, old1]);
   expect((await during.list(2, { tag: 'work' })).memos).toEqual([new2, old2]);
-  expect(await during.search(['old'], 10, 'work')).toEqual([old2, old1]);
+  expect((await during.search(['old'], 10, 'work')).memos).toEqual([old2, old1]);
   expect(await during.delete(old2.id)).toBe(true);
   expect(await during.rotateKeys()).toEqual({ rotated: 1, skipped: 2 });
   expect((await after.list(10, { tag: 'work' })).memos).toEqual([new2, new1, old1]);

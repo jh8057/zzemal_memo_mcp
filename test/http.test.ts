@@ -150,6 +150,15 @@ test('pages through memos with nextCursor', async () => {
   expect((await call('memo_list', { cursor: 'nope' })).isError).toBe(true);
 });
 
+test('names the memos it cannot decrypt', async () => {
+  const { id } = JSON.parse((await call('memo_save', { content: 'memo' })).text);
+  await db.redis.hSet(`${db.prefix}memo:${id}`, 'data', 'damaged');
+  const answer = { memos: [], unreadable: [id] };
+  expect(JSON.parse((await call('memo_list', {})).text)).toEqual(answer);
+  expect(JSON.parse((await call('memo_search', { query: 'memo' })).text)).toEqual(answer);
+  expect((await call('memo_read', { id })).isError).toBe(true);
+});
+
 test('searches memos and shows the text around the match', async () => {
   const content = `${'가'.repeat(300)} Needle ${'나'.repeat(300)}`;
   const saved = JSON.parse((await call('memo_save', { content, tags: ['work'] })).text);

@@ -208,11 +208,11 @@ test('search finds memos with every word in the text or tags, newest first', asy
   const second = await store.save('업무 회의: upstash 이전'.normalize('NFD'));
   await store.save('요금만 있는 메모');
 
-  expect(await store.search(searchWords('UPSTASH 업무'), 10)).toEqual([second, first]);
-  expect(await store.search(searchWords('업무 upstash'), 1)).toEqual([second]);
-  expect(await store.search(searchWords('업무'), 10, '업무')).toEqual([first]);
-  expect(await store.search(searchWords('이전'), 10, '업무')).toEqual([]);
-  expect(await store.search(searchWords('없는말'), 10)).toEqual([]);
+  expect((await store.search(searchWords('UPSTASH 업무'), 10)).memos).toEqual([second, first]);
+  expect((await store.search(searchWords('업무 upstash'), 1)).memos).toEqual([second]);
+  expect((await store.search(searchWords('업무'), 10, '업무')).memos).toEqual([first]);
+  expect((await store.search(searchWords('이전'), 10, '업무')).memos).toEqual([]);
+  expect((await store.search(searchWords('없는말'), 10)).memos).toEqual([]);
 });
 
 test('search reaches old memos, stops once it has enough and leaves nothing in Redis', async () => {
@@ -221,13 +221,13 @@ test('search reaches old memos, stops once it has enough and leaves nothing in R
   const newest = await store.save('needle newest', ['a']);
   const keys = await db.keys();
 
-  expect(await store.search(['needle'], 10)).toEqual([newest, oldest]);
-  expect(await store.search(['needle'], 10, 'a')).toEqual([newest, oldest]);
+  expect((await store.search(['needle'], 10)).memos).toEqual([newest, oldest]);
+  expect((await store.search(['needle'], 10, 'a')).memos).toEqual([newest, oldest]);
   expect((await db.keys()).sort()).toEqual(keys.sort());
 
-  // A search that got as far as this memo would fail.
+  // A search that got as far as this memo would report it.
   await db.redis.hSet(`${db.prefix}memo:${oldest.id}`, 'data', 'damaged');
-  expect(await store.search(['needle'], 1)).toEqual([newest]);
+  expect(await store.search(['needle'], 1)).toEqual({ memos: [newest], unreadable: [] });
 });
 
 /** Every page of a list. `between` runs after each page. */
@@ -256,7 +256,7 @@ test('pages through every memo once, even those saved in the same millisecond', 
     expect(await allPages(store, limit)).toEqual(memos);
     expect(await allPages(store, limit, 'a')).toEqual(memos);
   }
-  expect(await store.list(8)).toEqual({ memos });
+  expect(await store.list(8)).toEqual({ memos, unreadable: [] });
   expect((await store.list(7)).next).toBeDefined();
 });
 
@@ -272,4 +272,33 @@ test('paging neither skips nor repeats memos when others are saved or deleted me
     if (last !== undefined) await store.delete(memos[last]!.id);
   });
   expect(found).toEqual(memos);
+});
+
+test('a memo that cannot be decrypted is reported and does not hide the others', async () => {
+  const first = await store.save('needle first', ['a']);
+  const damaged = await store.save('needle damaged', ['a']);
+  const otherKey = new MemoStore(db.redis, randomCipher(2), { prefix: db.prefix });
+  const foreign = await otherKey.save('needle foreign');
+  const last = await store.save('needle last', ['a']);
+  await db.redis.hSet(`${db.prefix}memo:${damaged.id}`, 'data', 'damaged');
+
+  const all = { memos: [last, first], unreadable: expect.arrayContaining([damaged.id, foreign.id]) };
+  expect(await store.list(10)).toEqual(all);
+  expect(await store.search(['needle'], 10)).toEqual(all);
+  const tagged = { memos: [last, first], unreadable: [damaged.id] };
+  expect(await store.list(10, { tag: 'a' })).toEqual(tagged);
+  expect(await store.search(['first'], 10, 'a')).toEqual({ memos: [first], unreadable: [damaged.id] });
+  // Paging goes on past it.
+  const page = await store.list(1, { tag: 'a', after: (await store.list(1, { tag: 'a' })).next });
+  expect(page).toMatchObject({ memos: [], unreadable: [damaged.id], next: { id: damaged.id } });
+
+  await expect(store.read(damaged.id)).rejects.toThrow('could not be decrypted');
+  await expect(store.rotateKeys()).rejects.toThrow('needs encryption key version 2');
+});
+
+test('list still fails when Redis does', async () => {
+  const { id } = await store.save('memo');
+  await db.redis.del(`${db.prefix}memo:${id}`);
+  await db.redis.set(`${db.prefix}memo:${id}`, 'not a hash');
+  await expect(store.list(10)).rejects.toThrow('WRONGTYPE');
 });

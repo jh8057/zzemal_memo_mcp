@@ -58,8 +58,13 @@ export interface Position {
   score: number;
 }
 
-export interface Page {
+export interface Memos {
   memos: Memo[];
+  /** Ids of memos that could not be decrypted, so that one of them does not hide all the others. */
+  unreadable: string[];
+}
+
+export interface Page extends Memos {
   /** Pass it as `after` to get the next page. Missing on the last page. */
   next?: Position;
 }
@@ -153,33 +158,52 @@ export class MemoStore {
     // One more than asked for, to know whether there is a next page.
     const entries = await this.#newest(wanted, limit + 1, after);
     const page = entries.slice(0, limit);
-    const memos = await this.#readAll(page.map(({ id }) => id), wanted);
-    return entries.length > limit ? { memos, next: page.at(-1)! } : { memos };
+    const found = await this.#readAll(page.map(({ id }) => id), wanted);
+    return entries.length > limit ? { ...found, next: page.at(-1)! } : found;
   }
 
   /**
    * Memos that have every word in their text or tags, newest first. `words` come from searchWords.
    * Decrypts memo after memo, because an index of the words would reveal the text to Redis.
+   * `unreadable` has the memos that the search came across, whether they would match or not.
    */
-  async search(words: string[], limit: number, tag?: string): Promise<Memo[]> {
+  async search(words: string[], limit: number, tag?: string): Promise<Memos> {
     const wanted = tag === undefined ? undefined : normalize(tag);
     // All ids at once, so memos saved or deleted meanwhile do not shift the next batch.
     const ids = (await this.#newest(wanted)).map(({ id }) => id);
-    const found: Memo[] = [];
-    for (let start = 0; start < ids.length && found.length < limit; start += SEARCH_BATCH_SIZE) {
-      const memos = await this.#readAll(ids.slice(start, start + SEARCH_BATCH_SIZE), wanted);
-      found.push(...memos.filter(({ content, tags }) => matchesAll(words, [content, ...tags])));
+    const found: Memos = { memos: [], unreadable: [] };
+    for (
+      let start = 0;
+      start < ids.length && found.memos.length < limit;
+      start += SEARCH_BATCH_SIZE
+    ) {
+      const batch = await this.#readAll(ids.slice(start, start + SEARCH_BATCH_SIZE), wanted);
+      found.unreadable.push(...batch.unreadable);
+      found.memos.push(
+        ...batch.memos.filter(({ content, tags }) => matchesAll(words, [content, ...tags])),
+      );
     }
-    return found.slice(0, limit);
+    return { ...found, memos: found.memos.slice(0, limit) };
   }
 
   /** Reads the memos in the given order. With a tag, `ids` must come from that tag. */
-  async #readAll(ids: string[], tag: string | undefined): Promise<Memo[]> {
-    const memos = await Promise.all(ids.map((id) => this.read(id)));
-    // Since the ids were read a memo can be deleted, which gives null, or lose the tag.
-    return memos
-      .filter((memo) => memo !== null)
-      .filter(({ tags }) => tag === undefined || tags.includes(tag));
+  async #readAll(ids: string[], tag?: string): Promise<Memos> {
+    // Redis errors still fail the whole call. Only a memo that does not decrypt is set apart.
+    const records = await Promise.all(ids.map((id) => this.#readRecord(id)));
+    const found: Memos = { memos: [], unreadable: [] };
+    for (const record of records) {
+      if (record === null) continue; // Deleted since the ids were read.
+      let memo;
+      try {
+        memo = this.#decrypt(record);
+      } catch {
+        found.unreadable.push(record.id);
+        continue;
+      }
+      // The memo can also have lost the tag since the ids were read.
+      if (tag === undefined || memo.tags.includes(tag)) found.memos.push(memo);
+    }
+    return found;
   }
 
   /** Returns false when there was no such memo. */

@@ -1,6 +1,6 @@
 import { type CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import type { Memo, MemoStore, Position } from './memo-store.js';
+import type { Memo, Memos, MemoStore, Position } from './memo-store.js';
 import { normalize } from './normalize.js';
 import type { PromptStore } from './prompt-store.js';
 import { previewAround, searchWords } from './search-text.js';
@@ -12,6 +12,10 @@ const MAX_TAGS = 20;
 const MAX_TAG_LENGTH = 100;
 const MAX_QUERY_LENGTH = 200;
 const MAX_PROMPT_NAME_LENGTH = 100;
+
+/** Part of the description of every tool that can meet a memo it cannot decrypt. */
+const UNREADABLE =
+  'If unreadable is present, it has the ids of stored memos that the server could not decrypt: tell the user.';
 
 const memoId = z.uuid().describe('Memo id returned by memo_save, memo_list or memo_search');
 
@@ -154,7 +158,8 @@ export function createMemoServer(
     {
       title: 'List memos',
       description:
-        'List memos, newest first, with the tags and a short preview of each. Pass tag to get only the memos with exactly that tag. When truncated is true, use memo_read for the full text. When nextCursor is present there are older memos: call again with it as cursor and the same tag.',
+        'List memos, newest first, with the tags and a short preview of each. Pass tag to get only the memos with exactly that tag. When truncated is true, use memo_read for the full text. When nextCursor is present there are older memos: call again with it as cursor and the same tag. ' +
+        UNREADABLE,
       inputSchema: z.object({
         limit: z.number().int().min(1).max(100).default(20).describe('Maximum number of memos'),
         tag: memoTag.optional().describe('Only memos with exactly this tag (case-sensitive)'),
@@ -166,9 +171,9 @@ export function createMemoServer(
     },
     ({ limit, tag, cursor }) =>
       logged({ action: 'memo_list' }, async () => {
-        const { memos, next } = await store.list(limit, { tag, after: cursor });
+        const { next, ...found } = await store.list(limit, { tag, after: cursor });
         return json({
-          memos: memos.map((memo) => summary(memo)),
+          ...summaries(found),
           // Left out of the JSON on the last page.
           nextCursor: next && `${next.score}_${next.id}`,
         });
@@ -180,7 +185,8 @@ export function createMemoServer(
     {
       title: 'Search memos',
       description:
-        'Find memos by words in their text or tags, newest first. A memo must contain every word of the query, in any order; case does not matter, and parts of words match too. It does not find synonyms or fix typos, so try other words when nothing is found. The preview shows the text around the first match. When truncated is true, use memo_read for the full text.',
+        'Find memos by words in their text or tags, newest first. A memo must contain every word of the query, in any order; case does not matter, and parts of words match too. It does not find synonyms or fix typos, so try other words when nothing is found. The preview shows the text around the first match. When truncated is true, use memo_read for the full text. ' +
+        UNREADABLE,
       inputSchema: z.object({
         query: z
           .string()
@@ -195,8 +201,7 @@ export function createMemoServer(
     ({ query, tag, limit }) =>
       logged({ action: 'memo_search' }, async () => {
         const words = searchWords(query);
-        const memos = await store.search(words, limit, tag);
-        return json({ memos: memos.map((memo) => summary(memo, words)) });
+        return json(summaries(await store.search(words, limit, tag), words));
       }),
   );
 
@@ -306,6 +311,14 @@ export function createMemoServer(
 /** Without words, the preview is the start of the text. */
 function summary({ id, content, tags, createdAt, updatedAt }: Memo, words: string[] = []) {
   return { id, createdAt, updatedAt, tags, ...previewAround(content, words, PREVIEW_LENGTH) };
+}
+
+function summaries({ memos, unreadable }: Memos, words?: string[]) {
+  return {
+    memos: memos.map((memo) => summary(memo, words)),
+    // Left out of the JSON when there is nothing to report, as it almost always is.
+    unreadable: unreadable.length > 0 ? unreadable : undefined,
+  };
 }
 
 function json(value: unknown): CallToolResult {
