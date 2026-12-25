@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { parseBackup } from '../backup-format.js';
 import { CardStore } from '../card-store.js';
 import { fail } from '../fail.js';
+import { checkKeys } from '../key-check.js';
 import { parseEncryptionKey } from '../memo-cipher.js';
 import { MemoStore } from '../memo-store.js';
 import { PromptStore } from '../prompt-store.js';
@@ -18,6 +19,7 @@ async function main() {
   const backup = parseBackup(await readFile(file, 'utf8'));
 
   const redis = await connectRedis();
+  await checkKeys(redis, cipher);
   const { memos, prompts, cards } = await restoreBackup(
     backup,
     new MemoStore(redis, cipher),

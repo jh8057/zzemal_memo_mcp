@@ -2,6 +2,7 @@ import { ApiKeys, parseRateLimit } from './api-keys.js';
 import { CardStore } from './card-store.js';
 import { fail } from './fail.js';
 import { createHttpServer, listenAddress, parsePublicHost } from './http.js';
+import { checkKeys } from './key-check.js';
 import { parseEncryptionKey } from './memo-cipher.js';
 import { MemoStore } from './memo-store.js';
 import { OAuthStore } from './oauth-store.js';
@@ -18,7 +19,8 @@ async function main() {
     process.env.MEMO_PREVIOUS_ENCRYPTION_KEY,
   );
   const requestsPerMinute = parseRateLimit(process.env.RATE_LIMIT_PER_MINUTE);
-  const redis = await connectRedis();
+  const redis = await connectRedis({ giveUpMs: Infinity });
+  await checkKeys(redis, cipher);
 
   const server = createHttpServer({
     store: new MemoStore(redis, cipher),

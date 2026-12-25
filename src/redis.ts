@@ -1,4 +1,3 @@
-import { once } from 'node:events';
 import { createClient, ErrorReply } from 'redis';
 
 const PING_INTERVAL_MS = 10_000;
@@ -25,10 +24,23 @@ export function createRedis(url: string) {
 
 export type Redis = ReturnType<typeof createRedis>;
 
-/** Connects to REDIS_URL, or to a Redis on this computer when it is not set. */
-export async function connectRedis(): Promise<Redis> {
-  const redis = createRedis(process.env.REDIS_URL || 'redis://127.0.0.1:6379');
-  await redis.connect();
+/**
+ * Connects to REDIS_URL, or to a Redis on this computer when it is not set. Keeps trying until
+ * giveUpMs. The server passes Infinity: Redis may still be starting.
+ */
+export async function connectRedis({ giveUpMs = 10_000 } = {}): Promise<Redis> {
+  const url = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
+  const redis = createRedis(url);
+  const connected = redis.connect();
+  if (giveUpMs === Infinity) await connected;
+  else if (!(await settles(connected, giveUpMs))) {
+    // Still pending after a timeout. Otherwise this throws the real reason, such as WRONGPASS.
+    if (!redis.isOpen) await connected;
+    redis.destroy();
+    // The host only: the URL has the password.
+    const hint = process.env.REDIS_URL ? 'check REDIS_URL' : 'REDIS_URL is not set';
+    throw new Error(`could not connect to Redis at ${new URL(url).host}: ${hint}`);
+  }
   return redis;
 }
 
@@ -49,11 +61,8 @@ export function redisGuard(redis: Redis, { quietMs = PING_INTERVAL_MS, waitMs = 
       redis.destroy();
       redis.connect().catch((error: Error) => console.error(`redis: ${error.message}`));
     }
-    if (!redis.isReady) {
-      const signal = AbortSignal.timeout(waitMs);
-      await once(redis, 'ready', { signal }).catch(() => {
-        throw new Error('no connection to Redis');
-      });
+    if (!redis.isReady && !(await settles(nextReady(redis), waitMs))) {
+      throw new Error('no connection to Redis');
     }
     lastAnswer = Date.now();
   }
@@ -64,6 +73,11 @@ export function redisGuard(redis: Redis, { quietMs = PING_INTERVAL_MS, waitMs = 
     checking ??= check().finally(() => (checking = undefined));
     await checking;
   };
+}
+
+/** Not events.once: that fails on the first error, and every failed attempt to connect is one. */
+function nextReady(redis: Redis): Promise<void> {
+  return new Promise((resolve) => redis.once('ready', resolve));
 }
 
 /** False when the promise fails or takes too long. */
