@@ -1,8 +1,9 @@
 import { z } from 'zod';
 
 /**
- * A backup is newline-delimited JSON: a header line, one line per memo, and a last line with the
- * memo count. The last line proves that the file was not cut off. Memos stay encrypted.
+ * A backup is newline-delimited JSON: a header line, one line per memo, one line per prompt, and a
+ * last line with the number of memos and prompts together. The last line proves that the file was
+ * not cut off. Memos and prompts stay encrypted. Backups from before prompts existed have none.
  */
 const header = z.object({ format: z.literal('zzemal-memo-backup'), version: z.literal(1) });
 const footer = z.object({ end: z.literal(true), count: z.number().int() });
@@ -20,11 +21,32 @@ const memoRecord = z
   .transform((record) => ({ ...record, updatedAt: record.updatedAt ?? record.createdAt }));
 export type MemoRecord = z.infer<typeof memoRecord>;
 
-export async function* backupLines(records: AsyncIterable<MemoRecord>): AsyncGenerator<string> {
+/** One prompt exactly as Redis stores it. */
+const promptRecord = z.object({
+  nameHash: z.string().regex(/^[0-9a-f]{64}$/),
+  updatedAt: z.iso.datetime(),
+  keyVersion: z.number().int().positive(),
+  data: z.base64(),
+});
+export type PromptRecord = z.infer<typeof promptRecord>;
+
+export interface Backup {
+  memos: MemoRecord[];
+  prompts: PromptRecord[];
+}
+
+export async function* backupLines(
+  store: { exportRecords(): AsyncIterable<MemoRecord> },
+  prompts: { exportRecords(): Promise<PromptRecord[]> },
+): AsyncGenerator<string> {
   const first: z.infer<typeof header> = { format: 'zzemal-memo-backup', version: 1 };
   yield `${JSON.stringify(first)}\n`;
   let count = 0;
-  for await (const record of records) {
+  for await (const record of store.exportRecords()) {
+    count++;
+    yield `${JSON.stringify(record)}\n`;
+  }
+  for (const record of await prompts.exportRecords()) {
     count++;
     yield `${JSON.stringify(record)}\n`;
   }
@@ -33,7 +55,7 @@ export async function* backupLines(records: AsyncIterable<MemoRecord>): AsyncGen
 }
 
 /** Throws unless the backup is complete and every line is valid. */
-export function parseBackup(text: string): MemoRecord[] {
+export function parseBackup(text: string): Backup {
   const lines = text.split('\n');
   if (lines.pop() !== '' || lines.length < 2) throw new Error('backup is empty or cut off');
 
@@ -46,9 +68,15 @@ export function parseBackup(text: string): MemoRecord[] {
   };
   parseLine(header, 0);
   const { count } = parseLine(footer, lines.length - 1);
-  const records = lines.slice(1, -1).map((_, i) => parseLine(memoRecord, i + 1));
-  if (records.length !== count) {
-    throw new Error(`backup should have ${count} memos but has ${records.length}`);
+  const backup: Backup = { memos: [], prompts: [] };
+  for (let i = 1; i < lines.length - 1; i++) {
+    const record = parseLine(z.union([memoRecord, promptRecord]), i);
+    if ('nameHash' in record) backup.prompts.push(record);
+    else backup.memos.push(record);
   }
-  return records;
+  const found = backup.memos.length + backup.prompts.length;
+  if (found !== count) {
+    throw new Error(`backup should have ${count} memos and prompts but has ${found}`);
+  }
+  return backup;
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { MemoRecord } from './backup-format.js';
 import type { MemoCipher } from './memo-cipher.js';
+import { normalize } from './normalize.js';
 import type { Redis } from './redis.js';
 import { matchesAll } from './search-text.js';
 
@@ -130,7 +131,7 @@ export class MemoStore {
 
   /** Newest first. With a tag, only memos that have exactly that tag. */
   async list(limit: number, tag?: string): Promise<Memo[]> {
-    const wanted = tag === undefined ? undefined : normalizeTag(tag);
+    const wanted = tag === undefined ? undefined : normalize(tag);
     return this.#readAll(await this.#newestIds(limit, wanted), wanted);
   }
 
@@ -139,7 +140,7 @@ export class MemoStore {
    * Decrypts memo after memo, because an index of the words would reveal the text to Redis.
    */
   async search(words: string[], limit: number, tag?: string): Promise<Memo[]> {
-    const wanted = tag === undefined ? undefined : normalizeTag(tag);
+    const wanted = tag === undefined ? undefined : normalize(tag);
     // All ids at once, so memos saved or deleted meanwhile do not shift the next batch.
     const ids = await this.#newestIds(undefined, wanted);
     const found: Memo[] = [];
@@ -327,13 +328,8 @@ export class MemoStore {
   }
 }
 
-/** The same Korean text can arrive composed or decomposed (macOS), so both must match. */
-function normalizeTag(tag: string): string {
-  return tag.normalize('NFC').trim();
-}
-
 function normalizeTags(tags: string[]): string[] {
-  return [...new Set(tags.map(normalizeTag))];
+  return [...new Set(tags.map(normalize))];
 }
 
 function splitTagHashes(value: string | null | undefined): string[] {

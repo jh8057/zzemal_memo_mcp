@@ -8,8 +8,8 @@ async function main() {
   if (!serverUrl) throw new Error('MEMO_SERVER_URL is not set');
   if (!apiKey) throw new Error('MEMO_API_KEY is not set');
 
-  const { file, count } = await downloadBackup({ serverUrl, apiKey, directory });
-  console.log(`${new Date().toISOString()} saved ${count} memos to ${file}`);
+  const { file, memos, prompts } = await downloadBackup({ serverUrl, apiKey, directory });
+  console.log(`${new Date().toISOString()} saved ${memos} memos and ${prompts} prompts to ${file}`);
 }
 
 main().catch(fail);

@@ -8,6 +8,8 @@ import { ApiKeys } from '../src/api-keys.js';
 import { parseBackup } from '../src/backup-format.js';
 import { createHttpServer, parsePublicHost } from '../src/http.js';
 import { MemoStore } from '../src/memo-store.js';
+import { OAuthStore } from '../src/oauth-store.js';
+import { PromptStore } from '../src/prompt-store.js';
 import { createRedis } from '../src/redis.js';
 import { UsageLog } from '../src/usage-log.js';
 import { connectTestRedis, randomCipher } from './helpers.js';
@@ -18,15 +20,19 @@ let port: number;
 let client: Client;
 let apiKeys: ApiKeys;
 let apiKey: string;
+let oauth: OAuthStore;
 let usage: UsageLog;
 
 beforeEach(async () => {
   db = await connectTestRedis();
   apiKeys = new ApiKeys(db.redis, { prefix: db.prefix, requestsPerMinute: 20 });
   apiKey = await apiKeys.create('test');
+  oauth = new OAuthStore(db.redis, { prefix: db.prefix });
   usage = new UsageLog(db.redis, { prefix: db.prefix });
-  const store = new MemoStore(db.redis, randomCipher(), { prefix: db.prefix });
-  http = createHttpServer(store, apiKeys, usage);
+  const cipher = randomCipher();
+  const store = new MemoStore(db.redis, cipher, { prefix: db.prefix });
+  const prompts = new PromptStore(db.redis, cipher, { prefix: db.prefix });
+  http = createHttpServer({ store, prompts, apiKeys, oauth, usage });
   http.listen(0, '127.0.0.1');
   await once(http, 'listening');
   port = (http.address() as AddressInfo).port;
@@ -52,7 +58,7 @@ async function call(name: string, args: Record<string, unknown>) {
   return { isError: result.isError === true, text: block.text };
 }
 
-test('exposes the memo tools', async () => {
+test('exposes the memo and prompt tools', async () => {
   const { tools } = await client.listTools();
   expect(tools.map((tool) => tool.name).sort()).toEqual([
     'memo_delete',
@@ -61,6 +67,10 @@ test('exposes the memo tools', async () => {
     'memo_save',
     'memo_search',
     'memo_update',
+    'prompt_delete',
+    'prompt_get',
+    'prompt_list',
+    'prompt_save',
   ]);
 });
 
@@ -176,8 +186,10 @@ test('rejects foreign Host and Origin headers and unknown paths', async () => {
 });
 
 test('accepts its public hostname, but no other, and still asks for an API key', async () => {
-  const store = new MemoStore(db.redis, randomCipher(), { prefix: db.prefix });
-  const deployed = createHttpServer(store, apiKeys, usage, { publicHost: 'memo.example' });
+  const cipher = randomCipher();
+  const store = new MemoStore(db.redis, cipher, { prefix: db.prefix });
+  const prompts = new PromptStore(db.redis, cipher, { prefix: db.prefix });
+  const deployed = createHttpServer({ store, prompts, apiKeys, oauth, usage, publicHost: 'memo.example' });
   deployed.listen(0, '127.0.0.1');
   await once(deployed, 'listening');
   const { port: publicPort } = deployed.address() as AddressInfo;
@@ -192,11 +204,13 @@ test('accepts its public hostname, but no other, and still asks for an API key',
 
 test('answers the health check without an API key, a known Host or Redis', async () => {
   const redis = createRedis('redis://127.0.0.1:1');
-  const offline = createHttpServer(
-    new MemoStore(redis, randomCipher()),
-    new ApiKeys(redis),
-    new UsageLog(redis),
-  );
+  const offline = createHttpServer({
+    store: new MemoStore(redis, randomCipher()),
+    prompts: new PromptStore(redis, randomCipher()),
+    apiKeys: new ApiKeys(redis),
+    oauth: new OAuthStore(redis),
+    usage: new UsageLog(redis),
+  });
   offline.listen(0, '127.0.0.1');
   await once(offline, 'listening');
   const { port: offlinePort } = offline.address() as AddressInfo;
@@ -250,11 +264,13 @@ test('answers 429 with Retry-After once a key is over its limit', async () => {
 
 test('answers 503 when Redis is unavailable', async () => {
   const redis = createRedis('redis://127.0.0.1:1');
-  const broken = createHttpServer(
-    new MemoStore(redis, randomCipher()),
-    new ApiKeys(redis),
-    new UsageLog(redis),
-  );
+  const broken = createHttpServer({
+    store: new MemoStore(redis, randomCipher()),
+    prompts: new PromptStore(redis, randomCipher()),
+    apiKeys: new ApiKeys(redis),
+    oauth: new OAuthStore(redis),
+    usage: new UsageLog(redis),
+  });
   broken.listen(0, '127.0.0.1');
   await once(broken, 'listening');
   const { port: brokenPort } = broken.address() as AddressInfo;
@@ -268,6 +284,7 @@ test('answers 503 when Redis is unavailable', async () => {
 
 test('exports a backup only to API key holders, and only with GET', async () => {
   await call('memo_save', { content: 'plaintext-marker', tags: ['tag-marker'] });
+  await call('prompt_save', { name: 'name-marker', content: 'prompt-marker' });
   const url = `http://127.0.0.1:${port}/backup`;
   const headers = { authorization: `Bearer ${apiKey}` };
 
@@ -277,7 +294,8 @@ test('exports a backup only to API key holders, and only with GET', async () => 
   expect(res.status).toBe(200);
   expect(res.headers.get('content-type')).toBe('application/x-ndjson');
   const text = await res.text();
-  expect(parseBackup(text)).toHaveLength(1);
+  const backup = parseBackup(text);
+  expect([backup.memos.length, backup.prompts.length]).toEqual([1, 1]);
   expect(text).not.toContain('marker');
 });
 
@@ -307,6 +325,48 @@ test('logs who used what, without any memo text or tag', async () => {
   const dump = await db.dump();
   expect(dump).toContain('memo_save');
   expect(dump).not.toContain('marker');
+});
+
+test('saves, gets, lists and deletes a prompt, apart from the memos', async () => {
+  const content = '이력서를 다듬어 줘. '.repeat(50);
+  const saved = JSON.parse((await call('prompt_save', { name: ' 이력서 다듬기 ', content })).text);
+  expect(saved.name).toBe('이력서 다듬기');
+
+  const got = await call('prompt_get', { name: '이력서 다듬기'.normalize('NFD') });
+  expect(JSON.parse(got.text)).toEqual({ ...saved, content });
+  expect(JSON.parse((await call('prompt_list', {})).text)).toEqual({ prompts: [saved] });
+  expect(JSON.parse((await call('memo_list', {})).text)).toEqual({ memos: [] });
+
+  const again = await call('prompt_save', { name: '이력서 다듬기', content: 'new' });
+  expect(again).toMatchObject({ isError: true, text: expect.stringContaining('already exists') });
+  await call('prompt_save', { name: '이력서 다듬기', content: 'new', overwrite: true });
+  expect(JSON.parse((await call('prompt_get', { name: '이력서 다듬기' })).text).content).toBe('new');
+
+  expect((await call('prompt_delete', { name: '이력서 다듬기' })).isError).toBe(false);
+  for (const tool of ['prompt_get', 'prompt_delete']) {
+    expect(await call(tool, { name: '이력서 다듬기' })).toMatchObject({
+      isError: true,
+      text: expect.stringContaining('prompt_list'),
+    });
+  }
+});
+
+test('checks prompt names and never logs them', async () => {
+  // 100 characters, but 300 when decomposed.
+  const longest = '각'.repeat(100).normalize('NFD');
+  expect((await call('prompt_save', { name: longest, content: 'a' })).isError).toBe(false);
+  expect((await call('prompt_save', { name: 'a'.repeat(101), content: 'a' })).isError).toBe(true);
+  expect((await call('prompt_save', { name: ' ', content: 'a' })).isError).toBe(true);
+  expect((await call('prompt_save', { name: 'a', content: ' ' })).isError).toBe(true);
+
+  await call('prompt_save', { name: 'name-marker', content: 'text-marker' });
+  await call('prompt_get', { name: 'name-marker' });
+  const entries = await usage.list(2);
+  expect(entries.map(({ at, ...entry }) => entry)).toEqual([
+    { client: 'test', action: 'prompt_get', ok: true },
+    { client: 'test', action: 'prompt_save', ok: true },
+  ]);
+  expect(await db.dump()).not.toContain('marker');
 });
 
 test('still answers when the usage log cannot be written', async () => {

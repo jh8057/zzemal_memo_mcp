@@ -1,6 +1,7 @@
 import { fail } from '../fail.js';
 import { parseEncryptionKey } from '../memo-cipher.js';
 import { MemoStore } from '../memo-store.js';
+import { PromptStore } from '../prompt-store.js';
 import { connectRedis } from '../redis.js';
 
 async function main() {
@@ -10,9 +11,11 @@ async function main() {
   const cipher = parseEncryptionKey(current, previous);
 
   const redis = await connectRedis();
-  const { rotated, skipped } = await new MemoStore(redis, cipher).rotateKeys();
+  const memos = await new MemoStore(redis, cipher).rotateKeys();
+  const prompts = await new PromptStore(redis, cipher).rotateKeys();
   console.log(
-    `moved ${rotated} memos to key version ${cipher.keyVersion}, skipped ${skipped} that needed no change`,
+    `moved ${memos.rotated} memos and ${prompts.rotated} prompts to key version ${cipher.keyVersion}, ` +
+      `skipped ${memos.skipped + prompts.skipped} that needed no change`,
   );
   await redis.close();
 }
