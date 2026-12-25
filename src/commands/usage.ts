@@ -7,8 +7,8 @@ async function main() {
   if (!/^[1-9]\d{0,5}$/.test(limit) || rest.length > 0) throw new Error('usage: usage [count]');
 
   const redis = await connectRedis();
-  for (const { at, client, action, ok, memoId } of await new UsageLog(redis).list(Number(limit))) {
-    console.log([at, client, action, ok ? 'ok' : 'failed', memoId ?? ''].join('  ').trimEnd());
+  for (const { at, client, action, ok, memoId, cardId } of await new UsageLog(redis).list(Number(limit))) {
+    console.log([at, client, action, ok ? 'ok' : 'failed', memoId ?? cardId ?? ''].join('  ').trimEnd());
   }
   await redis.close();
 }

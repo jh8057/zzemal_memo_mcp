@@ -1,9 +1,9 @@
 import { z } from 'zod';
 
 /**
- * A backup is newline-delimited JSON: a header line, one line per memo, one line per prompt, and a
- * last line with the number of memos and prompts together. The last line proves that the file was
- * not cut off. Memos and prompts stay encrypted. Backups from before prompts existed have none.
+ * A backup is newline-delimited JSON: a header line, one line per memo, prompt and card, and a last
+ * line with the number of them all together. The last line proves that the file was not cut off.
+ * Everything stays encrypted. Backups from before prompts or cards existed have none.
  */
 const header = z.object({ format: z.literal('zzemal-memo-backup'), version: z.literal(1) });
 const footer = z.object({ end: z.literal(true), count: z.number().int() });
@@ -30,14 +30,39 @@ const promptRecord = z.object({
 });
 export type PromptRecord = z.infer<typeof promptRecord>;
 
+/** One review card as Redis stores it. */
+const cardRecord = z.object({
+  id: z.uuid(),
+  createdAt: z.iso.datetime(),
+  keyVersion: z.number().int().positive(),
+  deckHash: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+  questionHash: z.string().regex(/^[0-9a-f]{64}$/),
+  progress: z.object({
+    due: z.iso.datetime(),
+    memory: z
+      .object({
+        lastReview: z.iso.date(),
+        stability: z.number().positive(),
+        difficulty: z.number().min(1).max(10),
+      })
+      .nullable(),
+    reviews: z.number().int().nonnegative(),
+    correct: z.number().int().nonnegative(),
+  }),
+  data: z.base64(),
+});
+export type CardRecord = z.infer<typeof cardRecord>;
+
 export interface Backup {
   memos: MemoRecord[];
   prompts: PromptRecord[];
+  cards: CardRecord[];
 }
 
 export async function* backupLines(
   store: { exportRecords(): AsyncIterable<MemoRecord> },
   prompts: { exportRecords(): Promise<PromptRecord[]> },
+  cards: { exportRecords(): AsyncIterable<CardRecord> },
 ): AsyncGenerator<string> {
   const first: z.infer<typeof header> = { format: 'zzemal-memo-backup', version: 1 };
   yield `${JSON.stringify(first)}\n`;
@@ -47,6 +72,10 @@ export async function* backupLines(
     yield `${JSON.stringify(record)}\n`;
   }
   for (const record of await prompts.exportRecords()) {
+    count++;
+    yield `${JSON.stringify(record)}\n`;
+  }
+  for await (const record of cards.exportRecords()) {
     count++;
     yield `${JSON.stringify(record)}\n`;
   }
@@ -68,15 +97,16 @@ export function parseBackup(text: string): Backup {
   };
   parseLine(header, 0);
   const { count } = parseLine(footer, lines.length - 1);
-  const backup: Backup = { memos: [], prompts: [] };
+  const backup: Backup = { memos: [], prompts: [], cards: [] };
   for (let i = 1; i < lines.length - 1; i++) {
-    const record = parseLine(z.union([memoRecord, promptRecord]), i);
+    const record = parseLine(z.union([memoRecord, promptRecord, cardRecord]), i);
     if ('nameHash' in record) backup.prompts.push(record);
+    else if ('questionHash' in record) backup.cards.push(record);
     else backup.memos.push(record);
   }
-  const found = backup.memos.length + backup.prompts.length;
+  const found = backup.memos.length + backup.prompts.length + backup.cards.length;
   if (found !== count) {
-    throw new Error(`backup should have ${count} memos and prompts but has ${found}`);
+    throw new Error(`backup should have ${count} entries but has ${found}`);
   }
   return backup;
 }

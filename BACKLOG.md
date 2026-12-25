@@ -92,7 +92,7 @@ TypeScript로 만들고, 메모는 Redis에 저장한다(실제 저장소는 Ups
 문제와 모범 답은 사용자의 AI가 쓰고 채점도 AI가 한다. 서버는 카드 저장, 오늘 볼 카드 고르기, 다음 복습 날짜 계산만 한다.
 Redis는 메모와 같은 것을 쓰고 키 앞부분만 `card:`로 나눈다. 따로 적지 않으면 메모와 프롬프트 서랍은 바꾸지 않는다.
 
-- [ ] 18. 복습 카드 저장: `card_save(question, answer, deck?, tags?)`, `card_read(id)`, `card_delete(id)`
+- [x] 18. 복습 카드 저장: `card_save(question, answer, deck?, tags?)`, `card_read(id)`, `card_delete(id)`
   - 질문과 모범 답은 메모와 같은 방식으로 AES-256-GCM 암호화하고 키 버전을 남긴다. 덱 이름은 태그처럼 해시로 찾는다.
   - 카드는 `memo_list`와 `memo_search`에 나오지 않는다. 백업, 복원, 키 교체에 카드도 넣고, 카드가 없던 예전 백업도 계속 복원한다.
 - [x] 19. 복습 간격 계산: 채점 결과(잘함, 애매, 모름)와 지난 기록으로 다음 복습 시각을 정한다

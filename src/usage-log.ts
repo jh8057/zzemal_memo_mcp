@@ -1,7 +1,7 @@
 import type { Redis } from './redis.js';
 
 /**
- * One use of the server. Never holds memo text, tags, search words or prompt names, because the log
+ * One use of the server. Never holds the text of memos or cards, tags, decks, search words or prompt names, because the log
  * is not encrypted.
  */
 export interface UsageEntry {
@@ -11,6 +11,7 @@ export interface UsageEntry {
   action: string;
   ok: boolean;
   memoId?: string;
+  cardId?: string;
 }
 
 export interface UsageLogOptions {
@@ -22,7 +23,7 @@ export interface UsageLogOptions {
 
 /**
  * Redis layout:
- *   {prefix}usage  stream  client, action, ok ("1" or "0"), memoId (optional).
+ *   {prefix}usage  stream  client, action, ok ("1" or "0"), memoId or cardId (optional).
  *                          The entry id holds the time.
  */
 export class UsageLog {
@@ -39,12 +40,18 @@ export class UsageLog {
   /**
    * Never throws: the memo is already saved by now, and an error here would make the AI save it again.
    */
-  async record({ client, action, ok, memoId }: UsageEntry): Promise<void> {
+  async record({ client, action, ok, memoId, cardId }: UsageEntry): Promise<void> {
     try {
       await this.#redis.xAdd(
         this.#key,
         '*',
-        { client, action, ok: ok ? '1' : '0', ...(memoId === undefined ? {} : { memoId }) },
+        {
+          client,
+          action,
+          ok: ok ? '1' : '0',
+          ...(memoId === undefined ? {} : { memoId }),
+          ...(cardId === undefined ? {} : { cardId }),
+        },
         { TRIM: { strategy: 'MAXLEN', threshold: this.#maxEntries } },
       );
     } catch (error) {
@@ -55,12 +62,13 @@ export class UsageLog {
   /** Newest first. */
   async list(limit: number): Promise<(UsageEntry & { at: string })[]> {
     const entries = await this.#redis.xRevRange(this.#key, '+', '-', { COUNT: limit });
-    return (entries ?? []).map(({ id, message: { client = '', action = '', ok, memoId } }) => ({
+    return (entries ?? []).map(({ id, message: { client = '', action = '', ok, memoId, cardId } }) => ({
       at: new Date(Number(id.split('-')[0])).toISOString(),
       client,
       action,
       ok: ok === '1',
       ...(memoId === undefined ? {} : { memoId }),
+      ...(cardId === undefined ? {} : { cardId }),
     }));
   }
 }

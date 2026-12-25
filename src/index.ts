@@ -1,4 +1,5 @@
 import { ApiKeys, parseRateLimit } from './api-keys.js';
+import { CardStore } from './card-store.js';
 import { fail } from './fail.js';
 import { createHttpServer, parsePublicHost } from './http.js';
 import { parseEncryptionKey } from './memo-cipher.js';
@@ -24,6 +25,7 @@ async function main() {
   const server = createHttpServer({
     store: new MemoStore(redis, cipher),
     prompts: new PromptStore(redis, cipher),
+    cards: new CardStore(redis, cipher),
     apiKeys: new ApiKeys(redis, { requestsPerMinute }),
     oauth: new OAuthStore(redis),
     usage: new UsageLog(redis),

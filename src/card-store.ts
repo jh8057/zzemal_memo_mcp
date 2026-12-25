@@ -1,0 +1,305 @@
+import { randomUUID } from 'node:crypto';
+import type { CardRecord } from './backup-format.js';
+import { newProgress, type Progress } from './card-schedule.js';
+import type { MemoCipher } from './memo-cipher.js';
+import { normalize } from './normalize.js';
+import type { Redis } from './redis.js';
+
+const BATCH_SIZE = 100;
+
+/**
+ * Adds a card, unless this id or question exists. Then it changes nothing and returns the id of the
+ * existing card.
+ * KEYS: card, due index, questions, deck set (if any).
+ * ARGV: id, due, number of question hashes, question hashes (current first), fields and values.
+ */
+const ADD_SCRIPT = `
+if redis.call('EXISTS', KEYS[1]) == 1 then return ARGV[1] end
+local hashes = tonumber(ARGV[3])
+for i = 4, 3 + hashes do
+  local existing = redis.call('HGET', KEYS[3], ARGV[i])
+  if existing then return existing end
+end
+redis.call('HSET', KEYS[1], unpack(ARGV, 4 + hashes))
+redis.call('ZADD', KEYS[2], ARGV[2], ARGV[1])
+redis.call('HSET', KEYS[3], ARGV[4], ARGV[1])
+if KEYS[4] then redis.call('ZADD', KEYS[4], ARGV[2], ARGV[1]) end
+return false`;
+
+/**
+ * Deletes a card, unless a key rotation changed it since it was read.
+ * KEYS: card, due index, questions, deck set (if any). ARGV: expected data, id, question hash.
+ */
+const DELETE_SCRIPT = `
+if redis.call('HGET', KEYS[1], 'data') ~= ARGV[1] then return 0 end
+redis.call('DEL', KEYS[1])
+redis.call('ZREM', KEYS[2], ARGV[2])
+redis.call('HDEL', KEYS[3], ARGV[3])
+if KEYS[4] then redis.call('ZREM', KEYS[4], ARGV[2]) end
+return 1`;
+
+/**
+ * Replaces the ciphertext and hashes of a card, unless it was deleted or replaced meanwhile. Leaves
+ * the progress alone, which a review can change at the same time.
+ * KEYS: card, due index, questions, old and new deck set (if any).
+ * ARGV: expected data, id, old question hash, new question hash, fields and values.
+ */
+const REPLACE_SCRIPT = `
+if redis.call('HGET', KEYS[1], 'data') ~= ARGV[1] then return 0 end
+redis.call('HSET', KEYS[1], unpack(ARGV, 5))
+redis.call('HDEL', KEYS[3], ARGV[3])
+redis.call('HSET', KEYS[3], ARGV[4], ARGV[2])
+if KEYS[4] then
+  redis.call('ZREM', KEYS[4], ARGV[2])
+  redis.call('ZADD', KEYS[5], redis.call('ZSCORE', KEYS[2], ARGV[2]), ARGV[2])
+end
+return 1`;
+
+export interface NewCard {
+  question: string;
+  answer: string;
+  deck?: string | undefined;
+  tags?: string[] | undefined;
+}
+
+export interface Card {
+  id: string;
+  question: string;
+  answer: string;
+  /** Null for a card without a deck. */
+  deck: string | null;
+  tags: string[];
+  createdAt: string;
+  progress: Progress;
+}
+
+export type SaveResult =
+  | { status: 'saved'; card: Card }
+  /** `id` is the card that already has this question. */
+  | { status: 'duplicate'; id: string };
+
+export interface CardStoreOptions {
+  /** Prepended to every Redis key. Tests use it to stay out of real data. */
+  prefix?: string;
+  now?: () => Date;
+}
+
+/**
+ * Redis layout:
+ *   {prefix}card:{id}              hash  data (encrypted JSON of question, answer, deck and tags),
+ *                                        keyVersion, deckHash ("" without a deck), questionHash,
+ *                                        createdAt (ISO 8601), progress (JSON of Progress)
+ *   {prefix}card:due               zset  member = id, score = time of the next review in ms
+ *   {prefix}card:deck:{deck hash}  zset  same as card:due, for the cards of that deck
+ *   {prefix}card:questions         hash  field = question hash, value = id. Keeps questions unique
+ */
+export class CardStore {
+  readonly #redis: Redis;
+  readonly #cipher: MemoCipher;
+  readonly #prefix: string;
+  readonly #now: () => Date;
+
+  constructor(
+    redis: Redis,
+    cipher: MemoCipher,
+    { prefix = '', now = () => new Date() }: CardStoreOptions = {},
+  ) {
+    this.#redis = redis;
+    this.#cipher = cipher;
+    this.#prefix = prefix;
+    this.#now = now;
+  }
+
+  /** The question must be new. Spaces around it do not count as a difference. */
+  async save({ question, answer, deck, tags = [] }: NewCard): Promise<SaveResult> {
+    const now = this.#now();
+    const card: Card = {
+      id: randomUUID(),
+      question,
+      answer,
+      deck: deck === undefined ? null : normalize(deck),
+      tags: [...new Set(tags.map(normalize))],
+      createdAt: now.toISOString(),
+      progress: newProgress(now),
+    };
+    const existing = await this.#add(card);
+    return existing === null ? { status: 'saved', card } : { status: 'duplicate', id: existing };
+  }
+
+  async read(id: string): Promise<Card | null> {
+    const record = await this.#readRecord(id);
+    return record && this.#decrypt(record);
+  }
+
+  /** Returns false when there was no such card. */
+  async delete(id: string): Promise<boolean> {
+    while (true) {
+      const record = await this.#readRecord(id);
+      if (record === null) return false;
+      const deleted = await this.#redis.eval(DELETE_SCRIPT, {
+        keys: this.#keysOf(record),
+        arguments: [record.data, id, record.questionHash],
+      });
+      // 0 means a key rotation replaced the card, or someone else deleted it.
+      if (deleted === 1) return true;
+    }
+  }
+
+  /** Every card, still encrypted, for backups. */
+  async *exportRecords(): AsyncGenerator<CardRecord> {
+    const ids = await this.#redis.zRange(this.#dueKey, 0, -1);
+    for (let start = 0; start < ids.length; start += BATCH_SIZE) {
+      const batch = ids.slice(start, start + BATCH_SIZE);
+      const records = await Promise.all(batch.map((id) => this.#readRecord(id)));
+      // A card deleted since the ids were read comes back as null.
+      for (const record of records) if (record !== null) yield record;
+    }
+  }
+
+  /** Throws unless the configured keys can decrypt every card. */
+  checkRecords(records: CardRecord[]): void {
+    for (const record of records) this.#decrypt(record);
+  }
+
+  /**
+   * Adds cards from a backup, with their progress. Leaves existing cards and questions as they are,
+   * so it is safe to run again. Writes nothing unless the configured keys can decrypt every card.
+   */
+  async importRecords(records: CardRecord[]): Promise<{ restored: number; skipped: number }> {
+    const cards = records.map((record) => this.#decrypt(record));
+    let restored = 0;
+    for (const card of cards) if ((await this.#add(card)) === null) restored++;
+    return { restored, skipped: records.length - restored };
+  }
+
+  /**
+   * Encrypts every card that still uses the previous key with the current one, and rebuilds its
+   * hashes. Each card changes in one step, so it is safe to stop, run again, or use the server
+   * meanwhile.
+   */
+  async rotateKeys(): Promise<{ rotated: number; skipped: number }> {
+    let rotated = 0;
+    let skipped = 0;
+    for await (const record of this.exportRecords()) {
+      const outdated = record.keyVersion !== this.#cipher.keyVersion;
+      if (outdated && (await this.#replace(record, this.#encrypt(this.#decrypt(record))))) rotated++;
+      else skipped++;
+    }
+    return { rotated, skipped };
+  }
+
+  /** Returns null when the card was added, or else the id of the card that is in the way. */
+  async #add(card: Card): Promise<string | null> {
+    const record = this.#encrypt(card);
+    const questionHashes = this.#cipher.questionHashes(normalize(card.question));
+    const fields = {
+      ...ciphertextFields(record),
+      createdAt: record.createdAt,
+      progress: JSON.stringify(record.progress),
+    };
+    const existing = await this.#redis.eval(ADD_SCRIPT, {
+      keys: this.#keysOf(record),
+      arguments: [
+        record.id,
+        String(Date.parse(record.progress.due)),
+        String(questionHashes.length),
+        ...questionHashes,
+        ...Object.entries(fields).flat(),
+      ],
+    });
+    return typeof existing === 'string' ? existing : null;
+  }
+
+  /** Returns false when the card was deleted or replaced since `old` was read. */
+  async #replace(old: CardRecord, replacement: CardRecord): Promise<boolean> {
+    const { id, questionHash, deckHash } = replacement;
+    const replaced = await this.#redis.eval(REPLACE_SCRIPT, {
+      keys: [...this.#keysOf(old), ...(deckHash === null ? [] : [this.#deckKey(deckHash)])],
+      arguments: [
+        old.data,
+        id,
+        old.questionHash,
+        questionHash,
+        ...Object.entries(ciphertextFields(replacement)).flat(),
+      ],
+    });
+    return replaced === 1;
+  }
+
+  #encrypt({ id, question, answer, deck, tags, createdAt, progress }: Card): CardRecord {
+    return {
+      id,
+      createdAt,
+      progress,
+      deckHash: deck === null ? null : this.#cipher.deckHashes(deck)[0]!,
+      questionHash: this.#cipher.questionHashes(normalize(question))[0]!,
+      ...this.#cipher.encrypt(cipherId(id), JSON.stringify({ question, answer, deck, tags })),
+    };
+  }
+
+  #decrypt(record: CardRecord): Card {
+    const { id, createdAt, progress } = record;
+    const plaintext = this.#cipher.decrypt(cipherId(id), record);
+    const { question, answer, deck, tags } = JSON.parse(plaintext) as Omit<
+      Card,
+      'id' | 'createdAt' | 'progress'
+    >;
+    return { id, question, answer, deck, tags, createdAt, progress };
+  }
+
+  /** Still encrypted. Returns null when there is no such card. */
+  async #readRecord(id: string): Promise<CardRecord | null> {
+    const fields = await this.#redis.hGetAll(this.#cardKey(id));
+    const { data, keyVersion, deckHash, questionHash, createdAt, progress } = fields;
+    if (
+      data === undefined ||
+      keyVersion === undefined ||
+      questionHash === undefined ||
+      createdAt === undefined ||
+      progress === undefined
+    ) {
+      return null;
+    }
+    return {
+      id,
+      createdAt,
+      keyVersion: Number(keyVersion),
+      deckHash: deckHash || null,
+      questionHash,
+      progress: JSON.parse(progress) as Progress,
+      data,
+    };
+  }
+
+  /** The keys a card is in, in the order that the scripts expect. */
+  #keysOf({ id, deckHash }: CardRecord): string[] {
+    return [
+      this.#cardKey(id),
+      this.#dueKey,
+      `${this.#prefix}card:questions`,
+      ...(deckHash === null ? [] : [this.#deckKey(deckHash)]),
+    ];
+  }
+
+  get #dueKey(): string {
+    return `${this.#prefix}card:due`;
+  }
+
+  #cardKey(id: string): string {
+    return `${this.#prefix}card:${id}`;
+  }
+
+  #deckKey(hash: string): string {
+    return `${this.#prefix}card:deck:${hash}`;
+  }
+}
+
+/** The Redis fields that change with the encryption key. */
+function ciphertextFields({ data, keyVersion, deckHash, questionHash }: CardRecord) {
+  return { data, keyVersion: String(keyVersion), deckHash: deckHash ?? '', questionHash };
+}
+
+/** Authenticated with the ciphertext. Never equal to a memo id, so the two cannot be swapped. */
+function cipherId(id: string): string {
+  return `card:${id}`;
+}

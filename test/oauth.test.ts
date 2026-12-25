@@ -12,6 +12,7 @@ import {
 } from '@modelcontextprotocol/client';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { ApiKeys } from '../src/api-keys.js';
+import { CardStore } from '../src/card-store.js';
 import { createHttpServer } from '../src/http.js';
 import { MemoStore } from '../src/memo-store.js';
 import { OAuthStore } from '../src/oauth-store.js';
@@ -44,6 +45,7 @@ beforeEach(async () => {
   http = createHttpServer({
     store: new MemoStore(redis, cipher, { prefix }),
     prompts: new PromptStore(redis, cipher, { prefix }),
+    cards: new CardStore(redis, cipher, { prefix }),
     apiKeys,
     oauth: new OAuthStore(redis, { prefix, now: () => new Date(time) }),
     usage,

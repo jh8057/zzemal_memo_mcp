@@ -9,6 +9,7 @@ import {
 import { type AuthInfo, createMcpHandler } from '@modelcontextprotocol/server';
 import type { Access, ApiKeys, Permission } from './api-keys.js';
 import { backupLines } from './backup-format.js';
+import type { CardStore } from './card-store.js';
 import { createMemoServer } from './mcp-server.js';
 import type { MemoStore } from './memo-store.js';
 import { createOAuthHttp } from './oauth-http.js';
@@ -21,6 +22,7 @@ const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 export interface HttpServerOptions {
   store: MemoStore;
   prompts: PromptStore;
+  cards: CardStore;
   apiKeys: ApiKeys;
   oauth: OAuthStore;
   usage: UsageLog;
@@ -35,12 +37,13 @@ export interface HttpServerOptions {
  * /healthz tells the host that the server is up. It does not ask Redis, because hosts call it every
  * few seconds and Upstash counts every command.
  * /mcp is a stateless MCP endpoint: every request gets a fresh MCP server.
- * /backup returns every memo and prompt, still encrypted.
+ * /backup returns every memo, prompt and card, still encrypted.
  * Both need an API key with permission for that path. /mcp also takes the tokens of apps that signed in at the OAuth paths.
  */
 export function createHttpServer({
   store,
   prompts,
+  cards,
   apiKeys,
   oauth,
   usage,
@@ -48,7 +51,7 @@ export function createHttpServer({
 }: HttpServerOptions): Server {
   const handleMcp = toNodeHandler(
     createMcpHandler(({ authInfo }) =>
-      createMemoServer(store, prompts, usage, {
+      createMemoServer(store, prompts, cards, usage, {
         client: authInfo!.clientId,
         readOnly: !authInfo!.scopes.includes('full'),
       }),
@@ -95,7 +98,7 @@ export function createHttpServer({
       let ok = false;
       try {
         // On failure this drops the connection, so a partial backup never looks finished.
-        await pipeline(Readable.from(backupLines(store, prompts)), res);
+        await pipeline(Readable.from(backupLines(store, prompts, cards)), res);
         ok = true;
       } finally {
         await usage.record({ client: auth.clientId, action: 'backup', ok });

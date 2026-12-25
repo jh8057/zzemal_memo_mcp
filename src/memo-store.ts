@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { MemoRecord } from './backup-format.js';
+import { decryptAll } from './decrypt-all.js';
 import type { MemoCipher } from './memo-cipher.js';
 import { normalize } from './normalize.js';
 import type { Redis } from './redis.js';
@@ -209,7 +210,7 @@ export class MemoStore {
     const entries = await this.#newest([this.#trashIndexKey], { limit: limit + 1, after, newerThan });
     const page = entries.slice(0, limit);
     const deletedAt = new Map(page.map(({ id, score }) => [id, new Date(score).toISOString()]));
-    const { memos, unreadable } = decryptAll(
+    const { found: memos, unreadable } = decryptAll(
       await Promise.all(page.map(({ id }) => this.#readRecord(id, this.#trashKey(id)))),
       (record) => this.#decrypt(record),
     );
@@ -266,7 +267,7 @@ export class MemoStore {
   /** Reads the memos in the given order. With a tag, `ids` must come from that tag. */
   async #readAll(ids: string[], tag?: string): Promise<Memos> {
     const records = await Promise.all(ids.map((id) => this.#readRecord(id)));
-    const { memos, unreadable } = decryptAll(records, (record) => this.#decrypt(record));
+    const { found: memos, unreadable } = decryptAll(records, (record) => this.#decrypt(record));
     // A memo can have lost the tag since the ids were read.
     return { memos: memos.filter(({ tags }) => tag === undefined || tags.includes(tag)), unreadable };
   }
@@ -512,20 +513,6 @@ export class MemoStore {
 
 function normalizeTags(tags: string[]): string[] {
   return [...new Set(tags.map(normalize))];
-}
-
-/** Skips nulls, which are memos deleted since their ids were read. */
-function decryptAll(records: (MemoRecord | null)[], decrypt: (record: MemoRecord) => Memo): Memos {
-  const found: Memos = { memos: [], unreadable: [] };
-  for (const record of records) {
-    if (record === null) continue;
-    try {
-      found.memos.push(decrypt(record));
-    } catch {
-      found.unreadable.push(record.id);
-    }
-  }
-  return found;
 }
 
 function splitTagHashes(value: string | null | undefined): string[] {

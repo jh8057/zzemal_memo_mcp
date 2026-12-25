@@ -6,6 +6,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { ApiKeys } from '../src/api-keys.js';
 import { parseBackup } from '../src/backup-format.js';
+import { CardStore } from '../src/card-store.js';
 import { createHttpServer, parsePublicHost } from '../src/http.js';
 import { MemoStore } from '../src/memo-store.js';
 import { OAuthStore } from '../src/oauth-store.js';
@@ -32,7 +33,8 @@ beforeEach(async () => {
   const cipher = randomCipher();
   const store = new MemoStore(db.redis, cipher, { prefix: db.prefix });
   const prompts = new PromptStore(db.redis, cipher, { prefix: db.prefix });
-  http = createHttpServer({ store, prompts, apiKeys, oauth, usage });
+  const cards = new CardStore(db.redis, cipher, { prefix: db.prefix });
+  http = createHttpServer({ store, prompts, cards, apiKeys, oauth, usage });
   http.listen(0, '127.0.0.1');
   await once(http, 'listening');
   port = (http.address() as AddressInfo).port;
@@ -58,9 +60,12 @@ async function call(name: string, args: Record<string, unknown>) {
   return { isError: result.isError === true, text: block.text };
 }
 
-test('exposes the memo and prompt tools', async () => {
+test('exposes the memo, prompt and card tools', async () => {
   const { tools } = await client.listTools();
   expect(tools.map((tool) => tool.name).sort()).toEqual([
+    'card_delete',
+    'card_read',
+    'card_save',
     'memo_delete',
     'memo_list',
     'memo_read',
@@ -239,7 +244,8 @@ test('accepts its public hostname, but no other, and still asks for an API key',
   const cipher = randomCipher();
   const store = new MemoStore(db.redis, cipher, { prefix: db.prefix });
   const prompts = new PromptStore(db.redis, cipher, { prefix: db.prefix });
-  const deployed = createHttpServer({ store, prompts, apiKeys, oauth, usage, publicHost: 'memo.example' });
+  const cards = new CardStore(db.redis, cipher, { prefix: db.prefix });
+  const deployed = createHttpServer({ store, prompts, cards, apiKeys, oauth, usage, publicHost: 'memo.example' });
   deployed.listen(0, '127.0.0.1');
   await once(deployed, 'listening');
   const { port: publicPort } = deployed.address() as AddressInfo;
@@ -257,6 +263,7 @@ test('answers the health check without an API key, a known Host or Redis', async
   const offline = createHttpServer({
     store: new MemoStore(redis, randomCipher()),
     prompts: new PromptStore(redis, randomCipher()),
+    cards: new CardStore(redis, randomCipher()),
     apiKeys: new ApiKeys(redis),
     oauth: new OAuthStore(redis),
     usage: new UsageLog(redis),
@@ -359,6 +366,7 @@ test('answers 503 when Redis is unavailable', async () => {
   const broken = createHttpServer({
     store: new MemoStore(redis, randomCipher()),
     prompts: new PromptStore(redis, randomCipher()),
+    cards: new CardStore(redis, randomCipher()),
     apiKeys: new ApiKeys(redis),
     oauth: new OAuthStore(redis),
     usage: new UsageLog(redis),
@@ -468,4 +476,32 @@ test('still answers when the usage log cannot be written', async () => {
   await db.redis.set(`${db.prefix}usage`, 'x');
   expect((await call('memo_save', { content: 'memo' })).isError).toBe(false);
   expect(JSON.parse((await call('memo_list', {})).text).memos).toHaveLength(1);
+});
+
+test('saves, reads and deletes a review card, and never logs its text', async () => {
+  const card = { question: 'question-marker', answer: 'answer-marker', deck: 'deck-marker' };
+  const saved = JSON.parse((await call('card_save', card)).text);
+  const { id, createdAt } = saved;
+  expect(await call('card_save', card)).toMatchObject({
+    isError: true,
+    text: expect.stringContaining(id),
+  });
+  expect(JSON.parse((await call('card_read', { id })).text)).toEqual({
+    id,
+    ...card,
+    tags: [],
+    createdAt,
+    due: createdAt,
+    reviews: 0,
+    correct: 0,
+  });
+  expect((await call('card_save', { question: ' ', answer: 'a' })).isError).toBe(true);
+  expect(await db.dump()).not.toContain('marker');
+
+  expect(JSON.parse((await call('card_delete', { id })).text)).toEqual({ id, deleted: true });
+  for (const tool of ['card_read', 'card_delete']) {
+    expect(await call(tool, { id })).toEqual({ isError: true, text: `Card not found: ${id}` });
+  }
+  const entries = (await usage.list(10)).map(({ at, ...entry }) => entry);
+  expect(entries.at(-1)).toEqual({ client: 'test', action: 'card_save', ok: true, cardId: id });
 });
