@@ -279,3 +279,68 @@ test('saves many cards at once and skips questions that exist', async () => {
   expect(cards.map(({ answer }) => answer).sort()).toEqual(['answer to known', 'b', 'first a']);
   expect(await due(before, 10, 'deck')).toEqual(['b']);
 });
+
+const DAY = 24 * 60 * 60 * 1000;
+
+test('counts cards, due cards and correct answers for each deck', async () => {
+  expect(await before.stats()).toEqual({ due: 0, streakDays: 0, decks: [], unreadable: [] });
+  const cards = [];
+  for (const deck of ['a', 'a', 'a', 'b', undefined]) {
+    cards.push(await save(during, `q ${cards.length}`, { deck }));
+  }
+  await during.grade(cards[0]!.id, 'good');
+  await during.grade(cards[1]!.id, 'hard');
+  await during.grade(cards[2]!.id, 'again');
+  await during.grade(cards[3]!.id, 'good');
+
+  const a = { deck: 'a', cards: 3, due: 0, reviews: 3, correctRate: 0.33 };
+  const b = { deck: 'b', cards: 1, due: 0, reviews: 1, correctRate: 1 };
+  const none = { deck: null, cards: 1, due: 1, reviews: 0, correctRate: null };
+  expect(await during.stats()).toEqual({
+    due: 1,
+    streakDays: 1,
+    decks: [a, none, b],
+    unreadable: [],
+  });
+  expect(await during.stats(' a ')).toEqual({ due: 0, streakDays: 1, decks: [a], unreadable: [] });
+
+  await db.redis.hSet(`${db.prefix}card:${cards[4]!.id}`, 'data', 'damaged');
+  expect(await during.stats()).toMatchObject({ due: 1, decks: [a, b], unreadable: [cards[4]!.id] });
+});
+
+test('counts the days in a row with a review, by the calendar in Seoul', async () => {
+  const streak = async () => (await before.stats()).streakDays;
+  const { id } = await save(before, 'daily');
+  const other = await save(before, 'other');
+
+  time = Date.parse('2026-01-01T14:59:00Z'); // 23:59 in Seoul.
+  await before.grade(id, 'again');
+  await before.grade(other.id, 'again');
+  expect(await streak()).toBe(1);
+  time += 2 * 60 * 1000; // 00:01 the next day.
+  expect(await streak()).toBe(1);
+  await before.grade(id, 'again');
+  expect(await streak()).toBe(2);
+  time += DAY;
+  await before.grade(id, 'again');
+  expect(await streak()).toBe(3);
+
+  // A day off ends it only once the whole day has passed.
+  time += DAY;
+  expect(await streak()).toBe(3);
+  time += DAY;
+  expect(await streak()).toBe(0);
+  await before.grade(id, 'good');
+  expect(await streak()).toBe(1);
+});
+
+test('a streak can be longer than one batch of the review log', async () => {
+  const transaction = db.redis.multi();
+  // 3 reviews on each of the 700 days up to yesterday.
+  for (let i = 2099; i >= 0; i--) {
+    const day = new Date(time - (Math.floor(i / 3) + 1) * DAY).toISOString().slice(0, 10);
+    transaction.xAdd(`${db.prefix}card:reviews`, '*', { cardId: randomUUID(), grade: 'good', day });
+  }
+  await transaction.exec();
+  expect((await before.stats()).streakDays).toBe(700);
+});

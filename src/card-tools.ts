@@ -77,6 +77,23 @@ export function registerCardTools(
       }),
   );
 
+  server.registerTool(
+    'card_stats',
+    {
+      title: 'Review statistics',
+      description: `Show how the reviews are going: cards due now, days in a row with a review (always of all decks), and for each deck the number of cards, due cards and reviews and the share of reviews graded good (correctRate, 0 to 1). ${UNREADABLE}`,
+      inputSchema: z.object({
+        deck: deckName.optional().describe('Only cards of exactly this deck (case-sensitive)'),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    ({ deck }) =>
+      logged({ action: 'card_stats' }, async () => {
+        const { unreadable, ...stats } = await cards.stats(deck);
+        return json({ ...stats, ...reportUnreadable(unreadable) });
+      }),
+  );
+
   if (readOnly) return;
 
   server.registerTool(

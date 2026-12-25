@@ -1,12 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import type { CardRecord } from './backup-format.js';
 import { decryptAll } from './decrypt-all.js';
-import { type Grade, newProgress, type Progress, review, seoulDay } from './card-schedule.js';
+import {
+  daysBetween,
+  type Grade,
+  newProgress,
+  type Progress,
+  review,
+  seoulDay,
+} from './card-schedule.js';
 import type { MemoCipher } from './memo-cipher.js';
 import { normalize } from './normalize.js';
 import type { Redis } from './redis.js';
 
 const BATCH_SIZE = 100;
+const LOG_BATCH_SIZE = 1000;
 /** Years of reviews. The oldest ones beyond this number are removed. */
 const MAX_REVIEWS = 100_000;
 
@@ -108,6 +116,26 @@ export interface DueCards {
   /** All cards that are due, not only the returned ones. */
   total: number;
   /** Ids of due cards that could not be decrypted. */
+  unreadable: string[];
+}
+
+export interface DeckStats {
+  /** Null for the cards without a deck. */
+  deck: string | null;
+  cards: number;
+  due: number;
+  reviews: number;
+  /** Share of the reviews that were graded good, from 0 to 1. Null before the first review. */
+  correctRate: number | null;
+}
+
+export interface CardStats {
+  due: number;
+  /** Days in a row with a review, in all decks. Today only counts once something was reviewed. */
+  streakDays: number;
+  /** The deck with the most cards first. */
+  decks: DeckStats[];
+  /** Ids of cards that could not be decrypted. Only `due` includes them. */
   unreadable: string[];
 }
 
@@ -216,6 +244,65 @@ export class CardStore {
       });
       // 0 means the card changed since it was read here. Look again.
       if (graded === 1) return { status: 'graded', progress };
+    }
+  }
+
+  /** Decrypts every card, or those of one deck, because Redis does not know the names of decks. */
+  async stats(deck?: string): Promise<CardStats> {
+    const now = this.#now();
+    const [ids, dueIds, streakDays] = await Promise.all([
+      this.#ids(deck),
+      this.#ids(deck, now.getTime()),
+      this.#streak(seoulDay(now)),
+    ]);
+    const decks = new Map<string | null, { cards: number; due: number; reviews: number; correct: number }>();
+    const unreadable: string[] = [];
+    for (let start = 0; start < ids.length; start += BATCH_SIZE) {
+      const batch = await this.#readAll(ids.slice(start, start + BATCH_SIZE));
+      unreadable.push(...batch.unreadable);
+      for (const { deck: name, progress } of batch.found) {
+        const sum = decks.get(name) ?? { cards: 0, due: 0, reviews: 0, correct: 0 };
+        sum.cards++;
+        if (Date.parse(progress.due) <= now.getTime()) sum.due++;
+        sum.reviews += progress.reviews;
+        sum.correct += progress.correct;
+        decks.set(name, sum);
+      }
+    }
+    return {
+      due: dueIds.length,
+      streakDays,
+      decks: [...decks]
+        .map(([name, { cards, due, reviews, correct }]) => ({
+          deck: name,
+          cards,
+          due,
+          reviews,
+          correctRate: reviews === 0 ? null : Math.round((correct / reviews) * 100) / 100,
+        }))
+        .sort((a, b) => b.cards - a.cards || (a.deck ?? '').localeCompare(b.deck ?? '')),
+      unreadable,
+    };
+  }
+
+  /** Reads the review log from the newest entry back to the first day without a review. */
+  async #streak(today: string): Promise<number> {
+    let streak = 0;
+    let expected = today;
+    let end = '+';
+    while (true) {
+      const entries =
+        (await this.#redis.xRevRange(this.#reviewsKey, end, '-', { COUNT: LOG_BATCH_SIZE })) ?? [];
+      for (const { message } of entries) {
+        const gap = daysBetween(message.day!, expected);
+        if (gap < 0) continue; // The day that was counted last.
+        // No review yet today does not end the streak.
+        if (gap > (streak === 0 ? 1 : 0)) return streak;
+        streak++;
+        expected = previousDay(message.day!);
+      }
+      if (entries.length < LOG_BATCH_SIZE) return streak;
+      end = `(${entries.at(-1)!.id}`;
     }
   }
 
@@ -412,6 +499,10 @@ export class CardStore {
 /** The Redis fields that change with the encryption key. */
 function ciphertextFields({ data, keyVersion, deckHash, questionHash }: CardRecord) {
   return { data, keyVersion: String(keyVersion), deckHash: deckHash ?? '', questionHash };
+}
+
+function previousDay(day: string): string {
+  return new Date(Date.parse(day) - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
 /** Authenticated with the ciphertext. Never equal to a memo id, so the two cannot be swapped. */

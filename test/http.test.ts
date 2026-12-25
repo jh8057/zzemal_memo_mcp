@@ -69,6 +69,7 @@ test('exposes the memo, prompt and card tools', async () => {
     'card_import',
     'card_read',
     'card_save',
+    'card_stats',
     'memo_delete',
     'memo_list',
     'memo_read',
@@ -513,6 +514,11 @@ test('saves, reads and deletes a review card, and never logs its text', async ()
   expect(await call('card_grade', { id, grade: 'good' })).toMatchObject({
     isError: true,
     text: expect.stringContaining(graded.nextReview),
+  });
+  expect(JSON.parse((await call('card_stats', { deck: 'deck-marker' })).text)).toEqual({
+    due: 0,
+    streakDays: 1,
+    decks: [{ deck: 'deck-marker', cards: 1, due: 0, reviews: 1, correctRate: 0 }],
   });
   expect((await call('card_grade', { id, grade: 'easy' })).isError).toBe(true);
   expect((await call('card_save', { question: ' ', answer: 'a' })).isError).toBe(true);
