@@ -37,9 +37,9 @@ test('moves every memo and tag to the new key', async () => {
   const oldKeys = await db.keys();
 
   expect(await during.rotateKeys()).toEqual({ rotated: 102, skipped: 0 });
-  expect(await after.list(200)).toEqual([untagged, ...memos]);
-  expect(await after.list(200, 'all')).toEqual(memos);
-  expect(await after.list(200, '1')).toEqual(memos.filter(({ tags }) => tags.includes('1')));
+  expect((await after.list(200)).memos).toEqual([untagged, ...memos]);
+  expect((await after.list(200, { tag: 'all' })).memos).toEqual(memos);
+  expect((await after.list(200, { tag: '1' })).memos).toEqual(memos.filter(({ tags }) => tags.includes('1')));
   await expect(before.read(untagged.id)).rejects.toThrow('needs encryption key version 2');
 
   // The sets of the three old tag hashes are gone.
@@ -55,13 +55,13 @@ test('the server finds, saves and deletes memos of both keys during a rotation',
   const old2 = await before.save('old 2', ['work']);
   const new2 = await during.save('new 2', ['work']);
 
-  expect(await during.list(10)).toEqual([new2, old2, new1, old1]);
-  expect(await during.list(10, 'work')).toEqual([new2, old2, new1, old1]);
-  expect(await during.list(2, 'work')).toEqual([new2, old2]);
+  expect((await during.list(10)).memos).toEqual([new2, old2, new1, old1]);
+  expect((await during.list(10, { tag: 'work' })).memos).toEqual([new2, old2, new1, old1]);
+  expect((await during.list(2, { tag: 'work' })).memos).toEqual([new2, old2]);
   expect(await during.search(['old'], 10, 'work')).toEqual([old2, old1]);
   expect(await during.delete(old2.id)).toBe(true);
   expect(await during.rotateKeys()).toEqual({ rotated: 1, skipped: 2 });
-  expect(await after.list(10, 'work')).toEqual([new2, new1, old1]);
+  expect((await after.list(10, { tag: 'work' })).memos).toEqual([new2, new1, old1]);
 });
 
 test('a memo deleted while keys rotate stays deleted and leaves nothing behind', async () => {
@@ -81,7 +81,7 @@ test('two rotations at the same time do not harm each other', async () => {
   const results = await Promise.all([during.rotateKeys(), during.rotateKeys()]);
 
   expect(results[0]!.rotated + results[1]!.rotated).toBe(30);
-  expect(await after.list(100, 'a')).toHaveLength(30);
+  expect((await after.list(100, { tag: 'a' })).memos).toHaveLength(30);
 });
 
 test('stops at a damaged memo without losing it, and continues when run again', async () => {
@@ -95,7 +95,7 @@ test('stops at a damaged memo without losing it, and continues when run again', 
   await expect(during.rotateKeys()).rejects.toThrow(`${damaged.id} could not be decrypted`);
   await db.redis.hSet(key, 'data', data);
   expect(await during.rotateKeys()).toEqual({ rotated: 2, skipped: 1 });
-  expect(await after.list(10)).toEqual([last, damaged, first]);
+  expect((await after.list(10)).memos).toEqual([last, damaged, first]);
 });
 
 test('restores a backup made with the previous key under the current key', async () => {
@@ -105,7 +105,7 @@ test('restores a backup made with the previous key under the current key', async
 
   await expect(after.importRecords(backup)).rejects.toThrow('needs encryption key version 1');
   expect(await during.importRecords(backup)).toEqual({ restored: 1, skipped: 0 });
-  expect(await after.list(10, 'work')).toEqual([memo]);
+  expect((await after.list(10, { tag: 'work' })).memos).toEqual([memo]);
 });
 
 test('memos updated while keys rotate keep the edit and end up under the new key', async () => {
@@ -123,10 +123,10 @@ test('memos updated while keys rotate keep the edit and end up under the new key
   expect(results.every(({ status }) => status === 'updated')).toBe(true);
   await during.rotateKeys();
 
-  const found = await after.list(100, 'new');
+  const { memos: found } = await after.list(100, { tag: 'new' });
   expect(found).toHaveLength(60);
   expect(found.every(({ id, content }) => content === `edited ${id}`)).toBe(true);
-  expect(await after.list(100, 'old')).toEqual([]);
+  expect((await after.list(100, { tag: 'old' })).memos).toEqual([]);
   // 60 memos, the index and one tag set.
   expect(await db.keys()).toHaveLength(62);
 });
@@ -138,4 +138,16 @@ test('key rotation keeps the time of the last edit', async () => {
 
   await during.rotateKeys();
   expect(await after.read(id)).toEqual(edited);
+});
+
+test('paging through a tag finds memos of both keys once while keys rotate', async () => {
+  const memos = [];
+  for (let i = 0; i < 12; i++) memos.unshift(await (i % 2 ? before : during).save(`memo ${i}`, ['a']));
+
+  const first = await during.list(5, { tag: 'a' });
+  await during.rotateKeys();
+  const second = await during.list(5, { tag: 'a', after: first.next });
+  const third = await during.list(5, { tag: 'a', after: second.next });
+  expect([...first.memos, ...second.memos, ...third.memos]).toEqual(memos);
+  expect(third.next).toBeUndefined();
 });

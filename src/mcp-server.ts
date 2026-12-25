@@ -1,6 +1,6 @@
 import { type CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import type { Memo, MemoStore } from './memo-store.js';
+import type { Memo, MemoStore, Position } from './memo-store.js';
 import { normalize } from './normalize.js';
 import type { PromptStore } from './prompt-store.js';
 import { previewAround, searchWords } from './search-text.js';
@@ -24,6 +24,14 @@ const text = z
   .string()
   .max(MAX_CONTENT_LENGTH)
   .refine((value) => value.trim() !== '', 'content must not be blank');
+
+const listCursor = z
+  .string()
+  .regex(/^\d{1,15}_[0-9a-f-]{36}$/, 'cursor must be a nextCursor returned by the same tool')
+  .transform((value): Position => {
+    const [score, id] = value.split('_') as [string, string];
+    return { id, score: Number(score) };
+  });
 
 const promptName = z
   .string()
@@ -146,17 +154,24 @@ export function createMemoServer(
     {
       title: 'List memos',
       description:
-        'List memos, newest first, with the tags and a short preview of each. Pass tag to get only the memos with exactly that tag. When truncated is true, use memo_read for the full text.',
+        'List memos, newest first, with the tags and a short preview of each. Pass tag to get only the memos with exactly that tag. When truncated is true, use memo_read for the full text. When nextCursor is present there are older memos: call again with it as cursor and the same tag.',
       inputSchema: z.object({
         limit: z.number().int().min(1).max(100).default(20).describe('Maximum number of memos'),
         tag: memoTag.optional().describe('Only memos with exactly this tag (case-sensitive)'),
+        cursor: listCursor
+          .optional()
+          .describe('nextCursor of the previous page. Omit for the newest memos'),
       }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    ({ limit, tag }) =>
+    ({ limit, tag, cursor }) =>
       logged({ action: 'memo_list' }, async () => {
-        const memos = await store.list(limit, tag);
-        return json({ memos: memos.map((memo) => summary(memo)) });
+        const { memos, next } = await store.list(limit, { tag, after: cursor });
+        return json({
+          memos: memos.map((memo) => summary(memo)),
+          // Left out of the JSON on the last page.
+          nextCursor: next && `${next.score}_${next.id}`,
+        });
       }),
   );
 

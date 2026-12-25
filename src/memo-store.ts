@@ -49,6 +49,21 @@ export interface MemoChanges {
   tags?: string[] | undefined;
 }
 
+type ZRangeOptions = NonNullable<Parameters<Redis['zRangeWithScores']>[3]>;
+
+/** Where a page of a list ended. */
+export interface Position {
+  id: string;
+  /** Score in the sorted set: the time in ms that the list is ordered by. */
+  score: number;
+}
+
+export interface Page {
+  memos: Memo[];
+  /** Pass it as `after` to get the next page. Missing on the last page. */
+  next?: Position;
+}
+
 export type UpdateResult =
   | { status: 'updated'; memo: Memo }
   | { status: 'not-found' }
@@ -129,10 +144,17 @@ export class MemoStore {
     return record && this.#decrypt(record);
   }
 
-  /** Newest first. With a tag, only memos that have exactly that tag. */
-  async list(limit: number, tag?: string): Promise<Memo[]> {
+  /**
+   * Newest first. With a tag, only memos that have exactly that tag. A page can hold fewer memos than
+   * the limit when some are deleted while it is read, so only `next` tells whether there are more.
+   */
+  async list(limit: number, { tag, after }: { tag?: string; after?: Position } = {}): Promise<Page> {
     const wanted = tag === undefined ? undefined : normalize(tag);
-    return this.#readAll(await this.#newestIds(limit, wanted), wanted);
+    // One more than asked for, to know whether there is a next page.
+    const entries = await this.#newest(wanted, limit + 1, after);
+    const page = entries.slice(0, limit);
+    const memos = await this.#readAll(page.map(({ id }) => id), wanted);
+    return entries.length > limit ? { memos, next: page.at(-1)! } : { memos };
   }
 
   /**
@@ -142,7 +164,7 @@ export class MemoStore {
   async search(words: string[], limit: number, tag?: string): Promise<Memo[]> {
     const wanted = tag === undefined ? undefined : normalize(tag);
     // All ids at once, so memos saved or deleted meanwhile do not shift the next batch.
-    const ids = await this.#newestIds(undefined, wanted);
+    const ids = (await this.#newest(wanted)).map(({ id }) => id);
     const found: Memo[] = [];
     for (let start = 0; start < ids.length && found.length < limit; start += SEARCH_BATCH_SIZE) {
       const memos = await this.#readAll(ids.slice(start, start + SEARCH_BATCH_SIZE), wanted);
@@ -280,22 +302,44 @@ export class MemoStore {
     return replaced === 1;
   }
 
-  /** Without a limit, every id. */
-  async #newestIds(limit: number | undefined, tag: string | undefined): Promise<string[]> {
-    const last = limit === undefined ? -1 : limit - 1;
-    if (tag === undefined) return this.#redis.zRange(this.#indexKey, 0, last, { REV: true });
-
-    // One transaction, so a memo moving between the two sets is seen exactly once.
+  async #readRanges(
+    ranges: (readonly [string, string | number, string | number, ZRangeOptions])[],
+  ): Promise<{ value: string; score: number }[][]> {
+    // Upstash bills MULTI and EXEC as well.
+    if (ranges.length === 1) return [await this.#redis.zRangeWithScores(...ranges[0]!)];
+    // One transaction, so a memo moving between the sets of two keys is seen exactly once.
     const transaction = this.#redis.multi();
-    for (const hash of this.#cipher.searchHashes(tag)) {
-      transaction.zRangeWithScores(this.#tagKey(hash), 0, last, { REV: true });
-    }
-    const sets = (await transaction.exec()) as unknown as { value: string; score: number }[][];
-    return sets
-      .flat()
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit)
-      .map(({ value }) => value);
+    for (const range of ranges) transaction.zRangeWithScores(...range);
+    return (await transaction.exec()) as unknown as { value: string; score: number }[][];
+  }
+
+  /**
+   * Without a limit, every entry. Memos saved in the same millisecond are in descending order of id,
+   * as Redis sorts them, so `after` continues at the right one of them.
+   */
+  async #newest(tag: string | undefined, limit?: number, after?: Position): Promise<Position[]> {
+    const keys =
+      tag === undefined
+        ? [this.#indexKey]
+        : this.#cipher.searchHashes(tag).map((hash) => this.#tagKey(hash));
+    const options = {
+      BY: 'SCORE',
+      REV: true,
+      ...(limit === undefined ? {} : { LIMIT: { offset: 0, count: limit } }),
+    } as const;
+    const ranges =
+      after === undefined
+        ? keys.map((key) => [key, '+inf', '-inf', options] as const)
+        : keys.flatMap((key) => [
+            [key, after.score, after.score, { BY: 'SCORE' }] as const,
+            [key, `(${after.score}`, '-inf', options] as const,
+          ]);
+    const entries = (await this.#readRanges(ranges)).flat();
+    return entries
+      .map(({ value, score }) => ({ id: value, score }))
+      .filter(({ id, score }) => after === undefined || score < after.score || id < after.id)
+      .sort((a, b) => b.score - a.score || (a.id < b.id ? 1 : -1))
+      .slice(0, limit);
   }
 
   async #write(record: MemoRecord): Promise<void> {

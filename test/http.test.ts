@@ -136,6 +136,20 @@ test('lists only the memos with the given tag', async () => {
   expect(await ids({})).toHaveLength(2);
 });
 
+test('pages through memos with nextCursor', async () => {
+  const ids = [];
+  for (const content of ['a', 'b', 'c']) {
+    ids.unshift(JSON.parse((await call('memo_save', { content })).text).id);
+  }
+  const first = JSON.parse((await call('memo_list', { limit: 2 })).text);
+  const second = JSON.parse((await call('memo_list', { cursor: first.nextCursor })).text);
+  expect([first, second].map(({ memos }) => memos.length)).toEqual([2, 1]);
+  const seen = [...first.memos, ...second.memos].map(({ id }) => id);
+  expect(seen.sort()).toEqual(ids.sort());
+  expect(second.nextCursor).toBeUndefined();
+  expect((await call('memo_list', { cursor: 'nope' })).isError).toBe(true);
+});
+
 test('searches memos and shows the text around the match', async () => {
   const content = `${'가'.repeat(300)} Needle ${'나'.repeat(300)}`;
   const saved = JSON.parse((await call('memo_save', { content, tags: ['work'] })).text);

@@ -65,7 +65,7 @@ test('backs up through the server and restores after everything is lost', async 
   for (let i = 0; i < 101; i++) await store.save(`plain ${i}`);
   const tagged = await store.save('plaintext-marker 비밀', ['a', 'b']);
   await store.update(tagged.id, tagged.updatedAt, { tags: ['b', 'c'] });
-  const before = await store.list(200);
+  const { memos: before } = await store.list(200);
   const prompt = await prompts.save('name-marker', 'prompt-marker');
 
   const apiKeys = new ApiKeys(db.redis, { prefix: db.prefix });
@@ -87,8 +87,8 @@ test('backs up through the server and restores after everything is lost', async 
     prompts: { restored: 1, skipped: 0 },
   });
   expect(await prompts.list()).toEqual([prompt]);
-  expect(await store.list(200)).toEqual(before);
-  expect(await store.list(10, 'b')).toEqual([before[0]]);
+  expect((await store.list(200)).memos).toEqual(before);
+  expect((await store.list(10, { tag: 'b' })).memos).toEqual([before[0]]);
   expect(before[0]!.updatedAt).not.toBe(tagged.updatedAt);
 });
 
@@ -101,7 +101,7 @@ test('restore keeps existing memos and brings back only missing ones', async () 
 
   expect(await store.importRecords(records)).toEqual({ restored: 1, skipped: 1 });
   expect(await store.importRecords(records)).toEqual({ restored: 0, skipped: 2 });
-  expect(await store.list(10)).toEqual([added, lost, kept]);
+  expect((await store.list(10)).memos).toEqual([added, lost, kept]);
 });
 
 test('restores a backup from before memos could be edited', async () => {
@@ -111,7 +111,7 @@ test('restores a backup from before memos could be edited', async () => {
   await store.delete(memo.id);
 
   await store.importRecords(parseBackup(text).memos);
-  expect(await store.list(10, 'a')).toEqual([memo]);
+  expect((await store.list(10, { tag: 'a' })).memos).toEqual([memo]);
 });
 
 test('restore writes nothing when one memo cannot be decrypted', async () => {
@@ -149,7 +149,7 @@ test('restores a backup from before prompts existed', async () => {
   ].join('\n');
   await db.redis.del(await db.keys());
   await restoreBackup(parseBackup(text), store, prompts);
-  expect(await store.list(10)).toEqual([memo]);
+  expect((await store.list(10)).memos).toEqual([memo]);
 });
 
 test('restore writes nothing, not even memos, when one prompt cannot be decrypted', async () => {
