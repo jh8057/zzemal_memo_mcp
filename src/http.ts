@@ -7,16 +7,27 @@ import {
   toNodeHandler,
 } from '@modelcontextprotocol/node';
 import { type AuthInfo, createMcpHandler } from '@modelcontextprotocol/server';
-import type { ApiKeys } from './api-keys.js';
+import type { Access, ApiKeys } from './api-keys.js';
 import { backupLines } from './backup-format.js';
 import { createMemoServer } from './mcp-server.js';
 import type { MemoStore } from './memo-store.js';
+import { createOAuthHttp } from './oauth-http.js';
+import { isAccessToken, type OAuthStore } from './oauth-store.js';
+import type { PromptStore } from './prompt-store.js';
 import type { UsageLog } from './usage-log.js';
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 
 export interface HttpServerOptions {
-  /** Hostname that clients use to reach a deployed server. This computer's own names always work. */
+  store: MemoStore;
+  prompts: PromptStore;
+  apiKeys: ApiKeys;
+  oauth: OAuthStore;
+  usage: UsageLog;
+  /**
+   * Hostname that clients use to reach a deployed server. This computer's own names always work.
+   * OAuth needs it, because the apps that use OAuth connect from the internet.
+   */
   publicHost?: string;
 }
 
@@ -24,21 +35,33 @@ export interface HttpServerOptions {
  * /healthz tells the host that the server is up. It does not ask Redis, because hosts call it every
  * few seconds and Upstash counts every command.
  * /mcp is a stateless MCP endpoint: every request gets a fresh MCP server.
- * /backup returns every memo, still encrypted. These two need an API key.
+ * /backup returns every memo and prompt, still encrypted.
+ * Both need an API key. /mcp also takes the tokens of apps that signed in at the OAuth paths.
  */
-export function createHttpServer(
-  store: MemoStore,
-  apiKeys: ApiKeys,
-  usage: UsageLog,
-  { publicHost }: HttpServerOptions = {},
-): Server {
+export function createHttpServer({
+  store,
+  prompts,
+  apiKeys,
+  oauth,
+  usage,
+  publicHost,
+}: HttpServerOptions): Server {
   const handleMcp = toNodeHandler(
-    createMcpHandler(({ authInfo }) => createMemoServer(store, usage, authInfo!.clientId)),
+    createMcpHandler(({ authInfo }) => createMemoServer(store, prompts, usage, authInfo!.clientId)),
   );
   // Without these, a web page could reach the local server through DNS rebinding.
   const allowedHosts = publicHost === undefined ? LOCAL_HOSTS : [...LOCAL_HOSTS, publicHost];
   const validateHost = hostHeaderValidation(allowedHosts);
   const validateOrigin = originValidation(allowedHosts);
+  const oauthHttp =
+    publicHost === undefined ? undefined : createOAuthHttp(publicHost, oauth, apiKeys);
+
+  /** Takes an API key or an OAuth access token. */
+  async function checkToken(token: string): Promise<Access> {
+    if (!isAccessToken(token)) return apiKeys.check(token);
+    const hash = await oauth.findApiKeyHash(token);
+    return hash === null ? { status: 'unknown-key' } : apiKeys.checkHash(hash);
+  }
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const path = req.url?.split('?')[0];
@@ -47,11 +70,15 @@ export function createHttpServer(
       return;
     }
     if (!validateHost(req, res) || !validateOrigin(req, res)) return;
+    if (await oauthHttp?.handle(req, res)) return;
     if (path !== '/mcp' && path !== '/backup') {
       res.writeHead(404).end();
       return;
     }
-    const auth = await authorize(apiKeys, req, res);
+    const auth =
+      path === '/mcp'
+        ? await authorize(req, res, checkToken, oauthHttp?.challenge)
+        : await authorize(req, res, (apiKey) => apiKeys.check(apiKey));
     if (!auth) return;
     if (path === '/mcp') {
       await handleMcp(Object.assign(req, { auth }), res);
@@ -63,7 +90,7 @@ export function createHttpServer(
       let ok = false;
       try {
         // On failure this drops the connection, so a partial backup never looks finished.
-        await pipeline(Readable.from(backupLines(store.exportRecords())), res);
+        await pipeline(Readable.from(backupLines(store, prompts)), res);
         ok = true;
       } finally {
         await usage.record({ client: auth.clientId, action: 'backup', ok });
@@ -80,21 +107,22 @@ export function createHttpServer(
   });
 }
 
-/** Answers the request itself and returns null when the API key is missing, wrong or over its limit. */
+/** Answers the request itself and returns null when the token is missing, wrong or over its limit. */
 async function authorize(
-  apiKeys: ApiKeys,
   req: IncomingMessage,
   res: ServerResponse,
+  check: (token: string) => Promise<Access>,
+  challenge = 'Bearer',
 ): Promise<AuthInfo | null> {
-  const apiKey = /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
-  const access = apiKey ? await apiKeys.check(apiKey) : { status: 'unknown-key' as const };
-  if (apiKey && access.status === 'allowed') {
-    return { token: apiKey, clientId: access.name, scopes: [] };
+  const token = /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
+  const access = token ? await check(token) : { status: 'unknown-key' as const };
+  if (token && access.status === 'allowed') {
+    return { token, clientId: access.name, scopes: [] };
   }
   if (access.status === 'rate-limited') {
     res.writeHead(429, { 'Retry-After': access.retryAfterSeconds }).end();
   } else {
-    res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
+    res.writeHead(401, { 'WWW-Authenticate': challenge }).end();
   }
   return null;
 }

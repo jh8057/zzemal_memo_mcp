@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { MemoRecord } from './backup-format.js';
 import type { MemoCipher } from './memo-cipher.js';
+import { normalize } from './normalize.js';
 import type { Redis } from './redis.js';
 
 const EXPORT_BATCH_SIZE = 100;
@@ -71,7 +72,7 @@ export class MemoStore {
     const memo: Memo = {
       id: randomUUID(),
       content,
-      tags: [...new Set(tags.map(normalizeTag))],
+      tags: [...new Set(tags.map(normalize))],
       createdAt: this.#now().toISOString(),
     };
     const { data, keyVersion } = this.#cipher.encrypt(
@@ -96,7 +97,7 @@ export class MemoStore {
     const ids =
       tag === undefined
         ? await this.#redis.zRange(this.#indexKey, 0, limit - 1, { REV: true })
-        : await this.#idsWithTag(limit, normalizeTag(tag));
+        : await this.#idsWithTag(limit, normalize(tag));
     const memos = await Promise.all(ids.map((id) => this.read(id)));
     // A memo deleted between the two reads comes back as null.
     return memos.filter((memo) => memo !== null);
@@ -233,11 +234,6 @@ export class MemoStore {
   #tagKey(hash: string): string {
     return `${this.#prefix}tag:${hash}`;
   }
-}
-
-/** The same Korean text can arrive composed or decomposed (macOS), so both must match. */
-function normalizeTag(tag: string): string {
-  return tag.normalize('NFC').trim();
 }
 
 function splitTagHashes(value: string | null | undefined): string[] {
