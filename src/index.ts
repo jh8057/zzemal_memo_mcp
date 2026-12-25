@@ -1,18 +1,16 @@
 import { ApiKeys, parseRateLimit } from './api-keys.js';
 import { CardStore } from './card-store.js';
 import { fail } from './fail.js';
-import { createHttpServer, parsePublicHost } from './http.js';
+import { createHttpServer, listenAddress, parsePublicHost } from './http.js';
 import { parseEncryptionKey } from './memo-cipher.js';
 import { MemoStore } from './memo-store.js';
 import { OAuthStore } from './oauth-store.js';
 import { PromptStore } from './prompt-store.js';
-import { connectRedis } from './redis.js';
+import { connectRedis, redisGuard } from './redis.js';
 import { UsageLog } from './usage-log.js';
 
 async function main() {
-  // Loopback unless the host asks otherwise. The Dockerfile does.
-  const host = process.env.HOST || '127.0.0.1';
-  const port = Number(process.env.PORT ?? 3000);
+  const { host, port } = listenAddress(process.env);
   // Render sets its variable by itself.
   const publicHost = parsePublicHost(process.env.PUBLIC_HOST || process.env.RENDER_EXTERNAL_HOSTNAME);
   const cipher = parseEncryptionKey(
@@ -29,6 +27,7 @@ async function main() {
     apiKeys: new ApiKeys(redis, { requestsPerMinute }),
     oauth: new OAuthStore(redis),
     usage: new UsageLog(redis),
+    ready: redisGuard(redis),
     publicHost,
   });
   server.on('error', fail);

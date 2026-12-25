@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { createClient, ErrorReply } from 'redis';
 
 const PING_INTERVAL_MS = 10_000;
@@ -29,6 +30,53 @@ export async function connectRedis(): Promise<Redis> {
   const redis = createRedis(process.env.REDIS_URL || 'redis://127.0.0.1:6379');
   await redis.connect();
   return redis;
+}
+
+/**
+ * Returns a check to run before using Redis. A host may pause this process between requests, so the
+ * connection can be dead without the client knowing, and the first command would fail. After a quiet
+ * time this sends a PING, and waits for a new connection when there is no answer. Each step takes at
+ * most waitMs, so requests still fail soon while Redis is down.
+ */
+export function redisGuard(redis: Redis, { quietMs = PING_INTERVAL_MS, waitMs = 3_000 } = {}) {
+  let lastAnswer = Date.now();
+  let checking: Promise<void> | undefined;
+
+  async function check() {
+    if (redis.isReady && !(await settles(redis.ping(), waitMs)) && redis.isReady) {
+      // Nobody answers on a connection that looks open. Only then: a client that already lost its
+      // connection is connecting again by itself, and must not do so twice.
+      redis.destroy();
+      redis.connect().catch((error: Error) => console.error(`redis: ${error.message}`));
+    }
+    if (!redis.isReady) {
+      const signal = AbortSignal.timeout(waitMs);
+      await once(redis, 'ready', { signal }).catch(() => {
+        throw new Error('no connection to Redis');
+      });
+    }
+    lastAnswer = Date.now();
+  }
+
+  return async (): Promise<void> => {
+    if (redis.isReady && Date.now() - lastAnswer < quietMs) return;
+    // Requests that arrive together share one check.
+    checking ??= check().finally(() => (checking = undefined));
+    await checking;
+  };
+}
+
+/** False when the promise fails or takes too long. */
+async function settles(promise: Promise<unknown>, waitMs: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(resolve, waitMs, false);
+  });
+  const done = promise.then(
+    () => true,
+    () => false,
+  );
+  return Promise.race([done, timeout]).finally(() => clearTimeout(timer));
 }
 
 /** Upstash drops connections without TLS with a bare ECONNRESET, so say what is wrong instead. */

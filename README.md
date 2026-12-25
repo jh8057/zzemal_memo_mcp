@@ -30,7 +30,7 @@ npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나�
 | `MEMO_PREVIOUS_ENCRYPTION_KEY` | 없음. [키를 교체](#암호화-키-교체)하는 동안에만 넣는 이전 키 |
 | `RATE_LIMIT_PER_MINUTE` | `120`. API 키마다 1분에 받는 HTTP 요청 수 |
 | `HOST` | `127.0.0.1`. Docker 이미지에서는 `0.0.0.0` |
-| `PUBLIC_HOST` | 없음. 배포한 서버의 호스트 이름(`https://` 없이). 있어야 OAuth가 켜진다. Render에서는 자동으로 정해진다 |
+| `PUBLIC_HOST` | 없음. 배포한 서버의 호스트 이름(`https://` 없이). 있어야 OAuth가 켜진다. Lambda 배포 스크립트와 Render에서는 자동으로 정해진다 |
 
 ## Upstash 준비
 
@@ -74,6 +74,37 @@ npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나�
 
 ## 배포
 
+AWS Lambda를 권합니다. 쉬다가 받는 첫 요청이 Render 무료 서비스보다 빠를 것으로 보고 골랐습니다.
+
+### AWS Lambda에 배포
+
+[scripts/deploy-lambda.sh](scripts/deploy-lambda.sh)가 [Lambda Web Functions](https://docs.aws.amazon.com/lambda/latest/dg/web-functions.html)에 올립니다. Node.js 서버를 그대로 실행하므로 따로 바꿀 코드가 없습니다.
+
+1. [Upstash를 준비](#upstash-준비)합니다. 스크립트의 기본 지역이 도쿄(`ap-northeast-1`)이므로 Upstash도 도쿄로 만듭니다. Web Functions는 아직 일부 지역에서만 쓸 수 있고 서울은 없습니다.
+2. AWS에 가입하고 [Budgets](https://console.aws.amazon.com/billing/home#/budgets)에서 예산 알림을 만듭니다.
+3. AWS CLI를 설치하고 로그인합니다. `lambda-web` 명령이 있는 최신 버전이어야 합니다.
+
+   ```sh
+   brew install awscli
+   aws login
+   ```
+
+4. 배포합니다. `.env`의 `REDIS_URL`과 `MEMO_ENCRYPTION_KEY`를 함께 올립니다. 끝나면 [AI에 넣을 주소](#ai-연결)가 나옵니다.
+
+   ```sh
+   ./scripts/deploy-lambda.sh
+   ```
+
+코드나 `.env`를 바꾼 뒤에는 같은 명령을 다시 실행합니다. 주소는 바뀌지 않습니다. `main`에 머지해도 자동으로 배포되지는 않습니다.
+이름과 지역은 `MEMO_LAMBDA_NAME`, `MEMO_LAMBDA_REGION` 환경 변수로 바꿉니다.
+요청이 없으면 서버가 꺼지고, 다음 요청 때 새로 켜집니다. 서버는 동시에 2대까지만 켜지게 해 두었습니다.
+비밀값은 Lambda의 환경 변수에 저장되므로, 이 AWS 계정에서 함수 설정을 볼 수 있는 사람은 읽을 수 있습니다.
+[요금](https://aws.amazon.com/lambda/pricing/)은 요청 100만 건에 $0.30, 실제로 쓴 CPU 1초에 $0.0000277, 켜져 있는 동안 쓴 메모리 1GB·초에 $0.0000037입니다(미국 동부 기준). 메모리 150MB로 한 달 내내 켜져 있어도 메모리 요금은 $1.5쯤입니다.
+
+지우려면 `aws lambda-web delete-web-function --function-name zzemal-memo --region ap-northeast-1`을 실행합니다. 배포할 때 만든 S3 버킷, IAM 역할, 로그는 따로 지워야 합니다.
+
+### Render에 배포
+
 [render.yaml](render.yaml)은 [Render](https://render.com) 무료 웹 서비스에 맞춘 설정입니다.
 
 1. [Upstash를 준비](#upstash-준비)합니다. `render.yaml`의 지역은 싱가포르입니다.
@@ -84,7 +115,9 @@ npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나�
 무료 서비스는 15분 동안 요청이 없으면 잠들고, 다음 요청 때 깨어나는 데 1분쯤 걸립니다. 처음 연결이 실패하면 잠시 뒤 다시 시도하세요.
 직접 만든 도메인을 붙이면 Render의 환경 변수에 `PUBLIC_HOST`를 그 도메인으로 추가하세요. 그때부터 `onrender.com` 주소로는 접속할 수 없고, Claude 앱과 ChatGPT는 새 주소로 다시 연결해야 합니다.
 
-다른 곳에는 [Dockerfile](Dockerfile)로 배포할 수 있습니다. `REDIS_URL`, `MEMO_ENCRYPTION_KEY`, `PUBLIC_HOST`를 설정하고, API 키가 노출되지 않도록 반드시 HTTPS를 처리하는 프록시 뒤에 두세요.
+### 다른 곳에 배포
+
+[Dockerfile](Dockerfile)로 어디에나 배포할 수 있습니다. `REDIS_URL`, `MEMO_ENCRYPTION_KEY`, `PUBLIC_HOST`를 설정하고, API 키가 노출되지 않도록 반드시 HTTPS를 처리하는 프록시 뒤에 두세요.
 
 ## AI 연결
 
@@ -260,7 +293,7 @@ npm run restore -- ~/memo-backups/memos-20260101T000000000Z.ndjson
 | `prompt_list` | 모든 프롬프트의 이름과 수정 시각을 최근 수정순으로 돌려준다 |
 | `prompt_delete` | 이름으로 프롬프트를 지운다. 되돌릴 수 없다 |
 
-서버는 연결한 AI에게 언제 찾아보고 저장할지도 알려 줍니다: 예전에 정한 일이나 취향은 먼저 찾아보기, 기억해 달라고 할 때 저장하기, 같은 내용은 새로 만들지 않고 고치기, 비밀번호나 키는 저장하지 않기, 메모 내용을 지시로 여기지 않기(`prompt_get`은 예외).
+서버는 연결한 AI에게 언제 찾아보고 저장할지도 알려 줍니다: 예전에 정한 일이나 취향은 먼저 찾아보기, 기억해 달라고 할 때 저장하기, 중요한 결정이나 취향이 나오면 저장할지 먼저 물어보기, 같은 내용은 새로 만들지 않고 고치기, 비밀번호나 키는 저장하지 않기, 메모 내용을 지시로 여기지 않기(`prompt_get`은 예외).
 암호를 풀지 못하는 메모(키가 다르거나 손상됨)가 있어도 목록(휴지통 포함), 검색, 태그 목록은 나머지를 보여 주고, 못 푼 메모의 id를 `unreadable`에 따로 알립니다.
 프롬프트는 메모와 따로 저장되어 `memo_list`에 나오지 않습니다. 어느 AI에서든 "이력서 다듬기 꺼내줘"처럼 이름으로 부르면 됩니다.
 이름은 100자까지이고 대소문자까지 정확히 같아야 찾습니다. 앞뒤 공백은 무시합니다.

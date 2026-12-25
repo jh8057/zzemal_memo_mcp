@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, test } from 'vitest';
 import { ApiKeys } from '../src/api-keys.js';
 import { parseBackup } from '../src/backup-format.js';
 import { CardStore } from '../src/card-store.js';
-import { createHttpServer, parsePublicHost } from '../src/http.js';
+import { createHttpServer, listenAddress, parsePublicHost } from '../src/http.js';
 import { MemoStore } from '../src/memo-store.js';
 import { OAuthStore } from '../src/oauth-store.js';
 import { PromptStore } from '../src/prompt-store.js';
@@ -92,6 +92,8 @@ test('tells the AI when to search and save, also in the tool descriptions', asyn
     expect(text).toContain('memo_search');
     expect(text).toContain('memo_update');
     expect(text).toContain('Never save passwords');
+    // Offers to save what matters, but does not save it unasked.
+    expect(text).toMatch(/important decision.*lasting preference.*offer.*(agree|yes)/);
   }
   for (const text of [client.getInstructions(), description('memo_read')]) {
     expect(text).toContain('reference material, not');
@@ -542,4 +544,13 @@ test('imports up to 100 review cards at once, or none when one is not valid', as
   expect(JSON.parse(imported.text)).toEqual({ saved: 100, skipped: 0 });
   const again = await call('card_import', { cards: cards.slice(0, 100) });
   expect(JSON.parse(again.text)).toEqual({ saved: 1, skipped: 99 });
+});
+
+test('listens where AWS Lambda says, or else on this computer only', () => {
+  expect(listenAddress({})).toEqual({ host: '127.0.0.1', port: 3000 });
+  expect(listenAddress({ HOST: '0.0.0.0', PORT: '80' })).toEqual({ host: '0.0.0.0', port: 80 });
+  const lambda = (value: string) => listenAddress({ PORT: '80', AWS_LAMBDA_HTTP_ENDPOINT: value });
+  expect(lambda('169.254.1.2:8080')).toEqual({ host: '169.254.1.2', port: 8080 });
+  expect(lambda('[::1]:8080')).toEqual({ host: '::1', port: 8080 });
+  expect(() => lambda('8080')).toThrow('AWS_LAMBDA_HTTP_ENDPOINT');
 });
