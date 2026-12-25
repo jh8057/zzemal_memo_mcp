@@ -1,5 +1,6 @@
 import { CardStore } from '../card-store.js';
 import { fail } from '../fail.js';
+import { checkKeys } from '../key-check.js';
 import { parseEncryptionKey } from '../memo-cipher.js';
 import { MemoStore } from '../memo-store.js';
 import { PromptStore } from '../prompt-store.js';
@@ -12,6 +13,7 @@ async function main() {
   const cipher = parseEncryptionKey(current, previous);
 
   const redis = await connectRedis();
+  await checkKeys(redis, cipher);
   const memos = await new MemoStore(redis, cipher).rotateKeys();
   const prompts = await new PromptStore(redis, cipher).rotateKeys();
   const cards = await new CardStore(redis, cipher).rotateKeys();

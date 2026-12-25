@@ -41,12 +41,16 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 echo '빌드하는 중...'
 npm ci --loglevel=error --no-audit --no-fund >/dev/null
+# Finds a wrong address or password now, instead of after the deploy.
+api_keys="$(npm run --silent api-key -- list)" || die 'Redis에 연결하지 못했습니다. .env의 REDIS_URL을 확인하세요.'
 npm run --silent build -- --outDir "$stage/dist"
 cp package.json package-lock.json "$stage/"
 (cd "$stage" && npm ci --loglevel=error --no-audit --no-fund --omit=dev --ignore-scripts >/dev/null)
 
 settings=(
   --env AWS_LAMBDA_NODEJS_ENTRYPOINT=dist/index.js
+  # Enough for a large backup. The default is 30.
+  --timeout-seconds 120
   --env "REDIS_URL=$REDIS_URL"
   --env "MEMO_ENCRYPTION_KEY=$MEMO_ENCRYPTION_KEY"
 )
@@ -72,6 +76,12 @@ fi
 echo '서버가 켜지는지 확인하는 중...'
 for _ in $(seq 1 20); do
   if [ "$(curl --silent --max-time 30 "https://$domain/healthz" || true)" = ok ]; then
+    # Claude and ChatGPT find the sign-in page through this header.
+    if ! curl --silent --max-time 30 --include "https://$domain/mcp" |
+      grep -i '^www-authenticate:.*resource_metadata' >/dev/null; then
+      echo '주의: 로그인 안내 헤더가 오지 않습니다. Claude 앱과 ChatGPT 연결이 안 될 수 있습니다.' >&2
+    fi
+    [ -n "$api_keys" ] || echo '아직 API 키가 없습니다. npm run api-key -- create <이름> 으로 만드세요.'
     echo "완료. AI에 넣을 주소: https://$domain/mcp"
     exit 0
   fi

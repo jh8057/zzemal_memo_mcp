@@ -37,6 +37,12 @@ export class MemoCipher {
     return this.#keyVersion;
   }
 
+  /** Tells keys apart without revealing them. The previous key comes first. */
+  fingerprints(): { keyVersion: number; fingerprint: string }[] {
+    const fingerprint = hmac(deriveKey(this.#key, 'key check'), 'fingerprint');
+    return [...(this.#previous?.fingerprints() ?? []), { keyVersion: this.#keyVersion, fingerprint }];
+  }
+
   /** Keyed, because a plain hash of a short tag could be guessed from a word list. */
   hashTag(tag: string): string {
     return hmac(this.#tagKey, tag);
