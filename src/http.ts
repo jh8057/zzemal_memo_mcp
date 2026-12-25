@@ -26,6 +26,8 @@ export interface HttpServerOptions {
   apiKeys: ApiKeys;
   oauth: OAuthStore;
   usage: UsageLog;
+  /** Runs before every request that needs Redis. The answer is 503 when it fails. */
+  ready?: () => Promise<void>;
   /**
    * Hostname that clients use to reach a deployed server. This computer's own names always work.
    * OAuth needs it, because the apps that use OAuth connect from the internet.
@@ -47,6 +49,7 @@ export function createHttpServer({
   apiKeys,
   oauth,
   usage,
+  ready,
   publicHost,
 }: HttpServerOptions): Server {
   const handleMcp = toNodeHandler(
@@ -78,6 +81,7 @@ export function createHttpServer({
       return;
     }
     if (!validateHost(req, res) || !validateOrigin(req, res)) return;
+    await ready?.();
     if (await oauthHttp?.handle(req, res)) return;
     if (path !== '/mcp' && path !== '/backup') {
       res.writeHead(404).end();
@@ -139,6 +143,18 @@ async function authorize(
     res.writeHead(401, { 'WWW-Authenticate': challenge }).end();
   }
   return null;
+}
+
+/**
+ * Where the server listens. Loopback unless the host asks otherwise, as the Dockerfile does.
+ * AWS Lambda Web Functions choose the address themselves and pass it as "host:port".
+ */
+export function listenAddress(env: NodeJS.ProcessEnv): { host: string; port: number } {
+  const lambda = env.AWS_LAMBDA_HTTP_ENDPOINT;
+  if (!lambda) return { host: env.HOST || '127.0.0.1', port: Number(env.PORT ?? 3000) };
+  const [, host, port] = /^\[?(.+?)\]?:(\d+)$/.exec(lambda) ?? [];
+  if (!host || !port) throw new Error('AWS_LAMBDA_HTTP_ENDPOINT must look like "host:port"');
+  return { host, port: Number(port) };
 }
 
 /** Parses PUBLIC_HOST. Undefined means that only this computer can use the server. */

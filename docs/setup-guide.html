@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>공용 메모장 세팅 안내</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:#f6f8f7;--card:#fff;--ink:#17231f;--sub:#53635d;--line:#d5deda;
+  --accent:#0b6b50;--accent-soft:#e0f0ea;--on-accent:#fff;
+  --warn:#8a4b00;--warn-soft:#fdf0dc;--code:#eef2f0;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#101715;--card:#18211e;--ink:#e6eeeb;--sub:#a3b3ad;--line:#33413c;
+  --accent:#6fd0ae;--accent-soft:#1b3a30;--on-accent:#0c1f18;
+  --warn:#f2bd74;--warn-soft:#3a2b14;--code:#111917;
+}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 "Apple SD Gothic Neo","Pretendard","Noto Sans KR",system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+main{max-width:880px;margin:0 auto;padding:48px 20px 96px}
+h1{font-size:clamp(28px,5vw,38px);line-height:1.3;margin:0 0 12px;letter-spacing:-.02em}
+h2{font-size:25px;line-height:1.4;margin:64px 0 12px;letter-spacing:-.01em}
+h3{font-size:19px;line-height:1.5;margin:0}
+p{margin:10px 0}
+.lead{font-size:18px;color:var(--sub);max-width:42em}
+a{color:var(--accent);text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+code{font:.9em/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--code);padding:1px 5px;border-radius:4px}
+.state{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:28px 0}
+.state>div,.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 20px}
+.state strong{display:block}
+.scroll{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+svg{display:block;width:100%;min-width:690px;height:auto;font-family:inherit}
+svg .b{fill:var(--bg);stroke:var(--line);stroke-width:1.5}
+svg .z{fill:none;stroke:var(--line);stroke-width:1.5;stroke-dasharray:3 4}
+svg .hub{fill:var(--accent-soft);stroke:var(--accent);stroke-width:2}
+svg text{fill:var(--ink);font-size:15px}
+svg .t{font-weight:700}
+svg .s{fill:var(--sub);font-size:13px}
+svg .l{stroke:var(--sub);stroke-width:1.6;fill:none;marker-end:url(#a)}
+svg .d{stroke-dasharray:5 5}
+.path{list-style:none;display:grid;grid-template-columns:repeat(5,1fr);gap:8px;padding:0;margin:18px 0}
+.path a{display:block;height:100%;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;color:var(--ink);text-decoration:none;line-height:1.45}
+.sub{margin:36px 0 4px}
+.state .on{background:var(--accent-soft);border-color:var(--accent)}
+.flow div{height:100%;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;line-height:1.45}
+.path a:hover{border-color:var(--accent)}
+.path b{display:block;color:var(--accent)}
+.path small{color:var(--sub);font-size:13.5px}
+.path .done{background:var(--accent-soft);border-color:var(--accent)}
+.step{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px;margin:18px 0;scroll-margin-top:16px}
+.head{display:flex;gap:12px;align-items:center}
+.num{flex:none;width:34px;height:34px;border-radius:50%;background:var(--accent);color:var(--on-accent);display:grid;place-items:center;font-weight:700}
+.step ol,.step ul{padding-left:22px;margin:10px 0}
+.step li{margin:6px 0}
+.cmd{position:relative;margin:12px 0}
+pre{margin:0;background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px 84px 14px 14px;white-space:pre-wrap;word-break:normal;overflow-wrap:anywhere}
+pre code{background:none;padding:0}
+.cmd button{position:absolute;top:8px;right:8px;font:inherit;font-size:13px;min-height:32px;padding:3px 12px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);cursor:pointer}
+.ok{background:var(--accent-soft);border-radius:8px;padding:12px 16px;margin:14px 0 0}
+.warn{background:var(--warn-soft);border-radius:8px;padding:12px 16px;margin:14px 0}
+.ok b{color:var(--accent)}.warn b{color:var(--warn)}
+label.check{display:inline-flex;gap:10px;align-items:center;min-height:44px;margin-top:10px;font-weight:600;cursor:pointer}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
+input[type=text]{display:block;width:100%;font:inherit;padding:10px 12px;margin-top:6px;border:1px solid var(--sub);border-radius:8px;background:var(--bg);color:var(--ink)}
+table{width:100%;min-width:640px;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:11px 10px;border-bottom:1px solid var(--line)}
+tr:last-child td{border-bottom:0}
+th{color:var(--sub);font-weight:600}
+details{border-top:1px solid var(--line);padding:4px 0}
+summary{cursor:pointer;font-weight:600;padding:8px 0}
+.err{font-size:14px}
+@media(max-width:680px){.state{grid-template-columns:1fr}.path{grid-template-columns:1fr}.step{padding:18px 16px}}
+</style>
+</head>
+<body>
+<main>
+<h1>공용 메모장 세팅 안내</h1>
+<p class="lead">Claude, ChatGPT, Gemini, Claude Code가 같은 메모를 읽고 쓰게 해 주는 개인 서버예요. 한 AI에게 “기억해 줘”라고 한 내용을 다른 AI에서도 꺼낼 수 있어요.</p>
+
+<div class="state">
+  <div><strong>끝난 일: 개발</strong>메모, 검색, 휴지통, 프롬프트 서랍, 복습 카드, 백업까지 BACKLOG의 23개 항목이 모두 완료됐어요.</div>
+  <div><strong>남은 일: 세팅</strong>코드를 고칠 필요는 없어요. 저장소와 서버를 하나씩 만들고 AI를 연결하면 돼요.</div>
+</div>
+
+<h2>전체 그림</h2>
+<p>여러 AI가 인터넷에 있는 메모 서버 하나에 접속하고, 메모는 그 뒤의 저장소에 쌓여요. Claude 앱과 ChatGPT는 내 맥이 아니라 각 회사의 서버에서 접속하기 때문에, 언제든 닿을 수 있는 인터넷 주소가 필요해요.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="구조 그림">
+<svg viewBox="0 0 860 460" role="img" aria-labelledby="dt dd">
+<title id="dt">공용 메모장 구조</title>
+<desc id="dd">Claude 앱과 ChatGPT는 각 회사의 서버에서 OAuth 로그인으로, 내 맥의 Claude Code와 Gemini CLI는 API 키로 AWS Lambda의 메모 서버에 접속한다. 메모 서버는 내용을 암호화해 Upstash Redis에 저장한다. 내 맥의 터미널은 세팅할 때만 Upstash에 직접 연결해 API 키를 만든다.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="var(--sub)"/></marker></defs>
+<rect class="z" x="10" y="10" width="220" height="170" rx="12"/><text class="s" x="30" y="36">각 AI 회사의 서버</text>
+<rect class="b" x="30" y="50" width="180" height="48" rx="8"/><text x="120" y="79" text-anchor="middle">Claude 앱</text>
+<rect class="b" x="30" y="110" width="180" height="48" rx="8"/><text x="120" y="139" text-anchor="middle">ChatGPT</text>
+<rect class="z" x="10" y="200" width="220" height="250" rx="12"/><text class="s" x="30" y="226">내 맥</text>
+<rect class="b" x="30" y="240" width="180" height="48" rx="8"/><text x="120" y="269" text-anchor="middle">Claude Code</text>
+<rect class="b" x="30" y="300" width="180" height="48" rx="8"/><text x="120" y="329" text-anchor="middle">Gemini CLI</text>
+<rect class="b" x="30" y="376" width="180" height="56" rx="8"/><text x="120" y="400" text-anchor="middle">터미널</text><text class="s" x="120" y="420" text-anchor="middle">세팅할 때만 사용</text>
+<path class="l" d="M210 74H300V165H368"/><path class="l" d="M210 134H300V165H368"/>
+<path class="l" d="M210 264H300V215H368"/><path class="l" d="M210 324H300V215H368"/>
+<text class="s" x="300" y="62" text-anchor="middle">OAuth 로그인</text><text class="s" x="300" y="346" text-anchor="middle">API 키</text>
+<rect class="hub" x="370" y="110" width="190" height="160" rx="10"/>
+<text class="t" x="465" y="146" text-anchor="middle">메모 서버</text><text class="s" x="465" y="170" text-anchor="middle">AWS Lambda</text>
+<text class="s" x="465" y="202" text-anchor="middle">요청이 오면 깨어남</text><text class="s" x="465" y="224" text-anchor="middle">출입증 확인</text><text class="s" x="465" y="246" text-anchor="middle">암호화하고 풀기</text>
+<path class="l" d="M560 190H668"/><text class="s" x="613" y="178" text-anchor="middle">암호화해 저장</text>
+<rect class="b" x="670" y="110" width="180" height="160" rx="10"/>
+<text class="t" x="760" y="146" text-anchor="middle">Redis 저장소</text><text class="s" x="760" y="170" text-anchor="middle">Upstash</text>
+<text class="s" x="760" y="202" text-anchor="middle">메모, 프롬프트, 카드</text><text class="s" x="760" y="224" text-anchor="middle">서버가 잠들어도 남음</text>
+<path class="l d" d="M210 404H760V272"/><text class="s" x="485" y="394" text-anchor="middle">API 키 만들기</text>
+</svg>
+</div>
+
+<h3 class="sub">대화 전부가 서버로 가지는 않아요</h3>
+<p>평소 대화는 지금처럼 각 AI 회사로만 가요. AI가 메모 도구를 쓸 때만 필요한 내용이 메모 서버로 가요.</p>
+<div class="state">
+  <div><strong>“이 코드 설명해 줘”</strong>AI가 바로 답해요. 메모 서버는 거치지 않아요.</div>
+  <div class="on"><strong>“이 결정 기억해 줘”</strong>AI가 저장할 내용만 메모 서버로 보내요.</div>
+</div>
+<p>말하지 않아도 중요한 결정이나 취향이 나오면 <b>AI가 저장할지 먼저 물어보도록</b> 서버가 안내해요. 좋다고 할 때만 저장해요.</p>
+
+<h3 class="sub">한 AI에서 저장하고 다른 AI에서 꺼내기</h3>
+<ol class="path flow">
+<li><div><b>1. 말하기</b><small>Claude에게 “배포는 Lambda로 정했어. 기억해 줘”</small></div></li>
+<li><div><b>2. 서버 접속</b><small>꺼져 있었으면 새로 켜져요. 보통 몇 초예요</small></div></li>
+<li><div><b>3. 저장</b><small>출입증을 확인하고 암호화해 Upstash에 넣어요</small></div></li>
+<li><div><b>4. 다른 AI</b><small>ChatGPT 새 창에서 “배포 어디로 정했지? 공용 메모장에서 찾아 줘”</small></div></li>
+<li><div><b>5. 꺼내기</b><small>서버가 암호를 풀어 주고 ChatGPT가 답해요</small></div></li>
+</ol>
+
+<h3 class="sub">어디서 쓰느냐에 따라 필요한 것</h3>
+<div class="scroll" tabindex="0" role="region" aria-label="사용 방식 표">
+<table><thead><tr><th>쓰는 곳</th><th>인터넷에 올린 서버</th><th>알아 둘 점</th></tr></thead><tbody>
+<tr><td><b>Claude 앱, ChatGPT까지</b></td><td>필요해요. 아래 다섯 단계를 모두 해요</td><td>처음 한 번 연결하면 새 창에서도 쓸 수 있어요</td></tr>
+<tr><td><b>내 맥의 Claude Code, Gemini CLI만</b></td><td>없어도 돼요. 4단계 대신 <code>npm run build &amp;&amp; npm start</code></td><td>쓸 때마다 맥에서 서버가 켜져 있어야 해요. 주소는 <code>http://127.0.0.1:3000/mcp</code></td></tr>
+<tr><td><b>Gemini 앱</b></td><td>지금은 연결할 수 없어요</td><td>서버가 앱 로그인을 Claude와 ChatGPT에만 허용해요</td></tr>
+</tbody></table></div>
+<p>서버를 AWS Lambda에 두는 건 Render 무료 서버가 깨어나는 데 1분쯤 걸리기 때문이에요. 요금은 혼자 쓰면 월 $1~2 이하로 예상해요. 메모는 Upstash에 있으니 나중에 서버를 옮겨도 그대로 남아요.</p>
+
+<h2>헷갈리기 쉬운 비밀값 세 가지</h2>
+<p>이름이 비슷하지만 하는 일이 달라요. 이 표만 구분되면 나머지는 순서대로 따라 하면 돼요.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="비밀값 표">
+<table>
+<thead><tr><th>비밀값</th><th>하는 일</th><th>어디서 나오나</th><th>어디에 넣나</th></tr></thead>
+<tbody>
+<tr><td><b>Redis 주소</b><br><code>REDIS_URL</code></td><td>저장소에 들어가는 문. 비밀번호가 들어 있어요</td><td>Upstash 화면에서 복사</td><td>내 맥의 <code>.env</code> (배포할 때 Lambda로 복사돼요)</td></tr>
+<tr><td><b>암호화 키</b><br><code>MEMO_ENCRYPTION_KEY</code></td><td>메모를 잠그고 여는 열쇠. <b>잃어버리면 메모를 되살릴 수 없어요</b></td><td>2단계에서 한 번만 생성</td><td>내 맥의 <code>.env</code> (배포할 때 Lambda로 복사돼요), 비밀번호 관리자</td></tr>
+<tr><td><b>API 키</b><br><code>memo_…</code></td><td>AI마다 하나씩 주는 출입증. 잃어버리면 새로 만들면 돼요</td><td>3단계에서 AI 수만큼 생성</td><td>각 AI의 연결 화면</td></tr>
+</tbody></table>
+</div>
+
+<h2>세팅 다섯 단계</h2>
+<p>체크한 단계는 이 브라우저에 저장돼요. 중간에 멈췄다가 이어서 해도 괜찮아요.</p>
+<ol class="path">
+<li><a href="#s1"><b>1. 저장소</b><small>Upstash에서 Redis 만들기</small></a></li>
+<li><a href="#s2"><b>2. 내 맥</b><small><code>.env</code>에 두 값 넣기</small></a></li>
+<li><a href="#s3"><b>3. 출입증</b><small>AI별 API 키 만들기</small></a></li>
+<li><a href="#s4"><b>4. 서버</b><small>AWS Lambda에 배포하기</small></a></li>
+<li><a href="#s5"><b>5. 연결</b><small>AI에 주소와 키 넣기</small></a></li>
+</ol>
+
+<section class="step" id="s1">
+<div class="head"><span class="num">1</span><h3>Upstash에 저장소 만들기</h3></div>
+<ol>
+<li><a href="https://upstash.com">upstash.com</a>에 가입하고 Redis 데이터베이스를 만들어요. 지역은 서버와 같은 <b>도쿄(ap-northeast-1)</b>가 좋아요.</li>
+<li><b>Eviction은 꺼 둔 채로</b> 두세요. 켜면 용량이 찼을 때 오래된 메모가 지워져요.</li>
+<li>Connect에서 <b>TCP 주소</b>를 복사해요.</li>
+</ol>
+<p class="ok"><b>성공 확인</b> 복사한 주소가 <code>rediss://</code>로 시작해요. s가 두 개예요. <code>https://</code>로 시작하면 REST 주소라서 쓸 수 없어요.</p>
+<label class="check"><input type="checkbox" data-step="1">1단계를 마쳤어요</label>
+</section>
+
+<section class="step" id="s2">
+<div class="head"><span class="num">2</span><h3>내 맥에 설정 파일 만들기</h3></div>
+<p>터미널에서 이 저장소 폴더로 이동한 뒤 실행하세요. 필요한 패키지를 설치해요.</p>
+<div class="cmd"><pre><code>npm ci</code></pre></div>
+<p>암호화 키를 새로 만들어 <code>.env</code>에 넣어요. 파일이 이미 있으면 덮어쓰지 않아요.</p>
+<div class="cmd"><pre><code>[ -e .env ] &amp;&amp; echo "이미 .env가 있어요" || (umask 077; printf 'REDIS_URL=\nMEMO_ENCRYPTION_KEY=1:%s\n' "$(openssl rand -base64 32)" &gt; .env)</code></pre></div>
+<p>파일을 열고 <code>REDIS_URL=</code> 바로 뒤에 1단계 주소를 붙여 넣은 다음 저장해요. 따옴표나 띄어쓰기는 넣지 마세요.</p>
+<div class="cmd"><pre><code>open -e .env</code></pre></div>
+<p class="warn"><b>지금 꼭 하기</b> <code>MEMO_ENCRYPTION_KEY=</code> 뒤의 값을 <code>1:</code>까지 포함해 비밀번호 관리자에도 저장하세요. <code>.env</code>는 git에 올라가지 않아서 이 맥이 고장 나면 함께 사라져요.</p>
+<label class="check"><input type="checkbox" data-step="2">키를 따로 보관했고 2단계를 마쳤어요</label>
+</section>
+
+<section class="step" id="s3">
+<div class="head"><span class="num">3</span><h3>AI별 출입증 만들기</h3></div>
+<p>쓰는 AI의 명령만 실행하세요. 나중에 추가해도 돼요.</p>
+<div class="cmd"><pre><code>npm run api-key -- create claude-code</code></pre></div>
+<div class="cmd"><pre><code>npm run api-key -- create claude-app</code></pre></div>
+<div class="cmd"><pre><code>npm run api-key -- create chatgpt</code></pre></div>
+<div class="cmd"><pre><code>npm run api-key -- create gemini</code></pre></div>
+<p class="ok"><b>성공 확인</b> <code>memo_</code>로 시작하는 키가 나와요. Upstash 연결도 정상이라는 뜻이에요. 키는 <b>한 번만</b> 보이니 바로 비밀번호 관리자에 저장하세요.</p>
+<label class="check"><input type="checkbox" data-step="3">3단계를 마쳤어요</label>
+</section>
+
+<section class="step" id="s4">
+<div class="head"><span class="num">4</span><h3>AWS Lambda에 서버 올리기</h3></div>
+<ol>
+<li><a href="https://aws.amazon.com">AWS</a>에 가입하고 카드를 등록해요. 이미 계정이 있으면 넘어가요.</li>
+<li><a href="https://console.aws.amazon.com/billing/home#/budgets">예산 알림</a>을 월 $5로 만들어 두세요. 요금이 예상보다 나오면 메일로 알려 줘요.</li>
+<li>내 맥에 AWS 명령어 도구를 설치하고 로그인해요. 로그인은 브라우저에서 해요.</li>
+</ol>
+<div class="cmd"><pre><code>brew install awscli</code></pre></div>
+<div class="cmd"><pre><code>aws login</code></pre></div>
+<p>이 저장소 폴더에서 배포해요. <code>.env</code>의 두 비밀값도 함께 올라가고, 서버가 켜졌는지까지 확인해 줘요.</p>
+<div class="cmd"><pre><code>./scripts/deploy-lambda.sh</code></pre></div>
+<p>끝에 나온 주소를 아래에 적어요. 이 문서의 명령에 자동으로 들어가요.</p>
+<label for="host">서버 주소 (비밀값은 넣지 마세요)</label>
+<input type="text" id="host" placeholder="예: abc123.b7t.lambda-web.ap-northeast-1.on.aws" autocomplete="off" autocapitalize="off" spellcheck="false">
+<div class="cmd"><pre><code>curl https://<span class="host">&lt;서버 주소&gt;</span>/healthz</code></pre></div>
+<p class="ok"><b>성공 확인</b> <code>ok</code>가 나와요. 코드나 <code>.env</code>를 바꾸면 배포 명령을 다시 실행하세요. 주소는 그대로예요.</p>
+<label class="check"><input type="checkbox" data-step="4">4단계를 마쳤어요</label>
+</section>
+
+<section class="step" id="s5">
+<div class="head"><span class="num">5</span><h3>AI 연결하기</h3></div>
+<p>어느 AI든 넣을 주소는 같아요. 끝에 <code>/mcp</code>가 붙어요.</p>
+<div class="cmd"><pre><code>https://<span class="host">&lt;서버 주소&gt;</span>/mcp</code></pre></div>
+
+<details open><summary>Claude Code</summary>
+<p>먼저 아래 줄을 실행하고 <code>claude-code</code> 키를 붙여 넣은 뒤 Enter를 눌러요. 화면에는 아무것도 보이지 않는 게 정상이에요.</p>
+<div class="cmd"><pre><code>read -rs MEMO_API_KEY</code></pre></div>
+<p>같은 터미널 창에서 이어서 실행해요.</p>
+<div class="cmd"><pre><code>claude mcp add --transport http --scope user memo https://<span class="host">&lt;서버 주소&gt;</span>/mcp --header "Authorization: Bearer $MEMO_API_KEY"</code></pre></div>
+<div class="cmd"><pre><code>claude mcp list</code></pre></div>
+<p><code>memo</code>가 Connected로 나오면 됐어요. 켜져 있던 Claude Code는 다시 시작하세요.</p>
+</details>
+
+<details><summary>Claude 앱</summary>
+<ol>
+<li><a href="https://claude.ai/customize/connectors">커넥터 설정</a>에서 <b>Add &gt; Add custom connector</b>를 누르고 위 주소를 넣어요.</li>
+<li>로그인 방식은 <b>OAuth</b>, 클라이언트는 <b>Automatic registration (DCR)</b>로 두고 연결해요.</li>
+<li>메모장 연결 화면이 열리면 <code>claude-app</code> 키를 넣고 <b>허용</b>을 눌러요.</li>
+</ol></details>
+
+<details><summary>ChatGPT</summary>
+<ol>
+<li>웹의 <a href="https://chatgpt.com/plugins">플러그인</a>에서 더하기 버튼 &gt; <b>Add custom MCP server</b>를 누르고 위 주소를 넣어요.</li>
+<li>인증은 <b>OAuth</b>, 클라이언트 등록은 <b>DCR</b>로 두고 만든 뒤 설치해요.</li>
+<li>메모장 연결 화면에 <code>chatgpt</code> 키를 넣고 <b>허용</b>을 눌러요.</li>
+</ol>
+<p>요금제에 따라 이 메뉴가 없을 수 있어요.</p></details>
+
+<details><summary>Gemini CLI</summary>
+<p><code>~/.gemini/settings.json</code>에 추가해요. <code>mcpServers</code>가 이미 있으면 그 안에 <code>memo</code> 부분만 넣으세요.</p>
+<div class="cmd"><pre><code>{
+  "mcpServers": {
+    "memo": {
+      "httpUrl": "https://<span class="host">&lt;서버 주소&gt;</span>/mcp",
+      "headers": { "Authorization": "Bearer $MEMO_API_KEY" }
+    }
+  }
+}</code></pre></div>
+<p>Gemini를 켜는 터미널에 <code>MEMO_API_KEY</code> 환경 변수로 <code>gemini</code> 키가 있어야 해요. <code>gemini mcp list</code>로 확인해요.</p></details>
+
+<p class="ok"><b>마지막 확인</b> 한 AI에게 “공용 메모장에 ‘세팅 완료’라고 저장해 줘”라고 한 다음, 다른 AI에게 “공용 메모장에서 ‘세팅’ 찾아 줘”라고 해 보세요. 나오면 모두 끝났어요.</p>
+<label class="check"><input type="checkbox" data-step="5">5단계를 마쳤어요</label>
+</section>
+
+<h2>이렇게 말하면 돼요</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="사용 예 표">
+<table><thead><tr><th>기능</th><th>AI에게 하는 말</th></tr></thead><tbody>
+<tr><td>메모</td><td>“이 결정 기억해 줘”, “지난번에 배포 어떻게 하기로 했는지 찾아 줘”</td></tr>
+<tr><td>휴지통</td><td>“방금 지운 메모 되돌려 줘” (30일 안에만 가능)</td></tr>
+<tr><td>프롬프트 서랍</td><td>“이 프롬프트를 ‘이력서 다듬기’로 저장해 줘”, “이력서 다듬기 꺼내 줘”</td></tr>
+<tr><td>복습 카드</td><td>“이 내용을 복습 카드로 만들어 줘”, “오늘 복습할 것 줘”</td></tr>
+</tbody></table></div>
+
+<h2>막혔을 때</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="문제 해결 표">
+<table class="err"><thead><tr><th>보이는 것</th><th>원인과 해결</th></tr></thead><tbody>
+<tr><td><code>redis: connect ECONNREFUSED</code>가 계속 나옴</td><td>저장소에 닿지 못해 계속 재시도하는 중이에요. Ctrl+C로 멈추고 <code>.env</code>의 <code>REDIS_URL</code>이 비어 있지 않은지 보세요.</td></tr>
+<tr><td><code>REDIS_URL must start with rediss://</code></td><td>주소가 <code>redis://</code>로 시작해요. s를 하나 더 붙이세요.</td></tr>
+<tr><td><code>MEMO_ENCRYPTION_KEY is not set</code></td><td>서버에 암호화 키가 없어요. <code>.env</code>를 확인하고 다시 배포하세요.</td></tr>
+<tr><td><code>must look like "1:&lt;base64 of 32 bytes&gt;"</code></td><td>키 앞의 <code>1:</code>이나 끝의 <code>=</code>가 빠졌어요.</td></tr>
+<tr><td><code>an API key named … already exists</code></td><td>같은 이름의 키가 있어요. 잃어버렸다면 <code>npm run api-key -- revoke 이름</code>으로 폐기하고 다시 만드세요.</td></tr>
+<tr><td>401 또는 “API 키가 맞지 않습니다”</td><td>키가 틀렸거나 폐기됐어요. <code>.env</code>의 <code>REDIS_URL</code>을 바꾼 뒤 다시 배포하지 않았을 때도 이렇게 돼요.</td></tr>
+<tr><td>처음 연결만 실패함</td><td>꺼져 있던 서버가 켜지는 중일 수 있어요. 잠시 뒤 다시 하세요.</td></tr>
+<tr><td>메모가 <code>unreadable</code>로 나옴</td><td>저장할 때와 다른 암호화 키를 쓰고 있어요. 원래 키를 다시 넣으세요.</td></tr>
+</tbody></table></div>
+
+<h2>나중에 해도 되는 일</h2>
+<ul>
+<li><b>매일 백업:</b> 메모가 쌓이기 시작하면 해 두세요. 늘 켜 두는 맥에서 매일 04:30에 암호문을 내려받아요. 설정 파일의 node 경로는 <code>which node</code> 결과로 바꿔야 해요.</li>
+<li><b>암호화 키 교체:</b> 키가 새어 나갔을 때 필요해요. 환경 변수의 키만 바꾸면 기존 메모를 읽지 못하니 반드시 정해진 순서를 따르세요.</li>
+</ul>
+<p>두 작업의 순서는 저장소의 <a href="../README.md">README</a>에서 “백업과 복원”, “암호화 키 교체”를 보세요.</p>
+</main>
+<script>
+const store={get(k){try{return localStorage.getItem(k)}catch{return null}},set(k,v){try{localStorage.setItem(k,v)}catch{}}};
+document.querySelectorAll('[data-step]').forEach(box=>{
+  const key='memo-setup-'+box.dataset.step,link=document.querySelector(`.path a[href="#s${box.dataset.step}"]`);
+  const title=link.querySelector('b'),name=title.textContent;
+  const show=()=>{link.classList.toggle('done',box.checked);title.textContent=name+(box.checked?' ✓':'')};
+  box.checked=store.get(key)==='1';show();
+  box.addEventListener('change',()=>{store.set(key,box.checked?'1':'0');show()});
+});
+const host=document.getElementById('host');
+function fill(){
+  const clean=host.value.trim().replace(/^https?:\/\//i,'').split('/')[0];
+  const valid=/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(clean);
+  document.querySelectorAll('.host').forEach(e=>e.textContent=valid?clean:'<서버 주소>');
+  if(valid||!clean)store.set('memo-setup-host',clean);
+}
+host.value=store.get('memo-setup-host')||'';fill();host.addEventListener('input',fill);
+document.querySelectorAll('.cmd').forEach(c=>{
+  const b=document.createElement('button');b.type='button';b.textContent='복사';
+  b.addEventListener('click',async()=>{
+    const code=c.querySelector('code');
+    try{await navigator.clipboard.writeText(code.textContent);b.textContent='복사됨'}
+    catch{getSelection().selectAllChildren(code);b.textContent='⌘C 누르기'}
+    setTimeout(()=>b.textContent='복사',1600);
+  });
+  c.append(b);
+});
+</script>
+</body>
+</html>
