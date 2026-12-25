@@ -6,6 +6,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { ApiKeys } from '../src/api-keys.js';
 import { parseBackup } from '../src/backup-format.js';
+import { CardStore } from '../src/card-store.js';
 import { createHttpServer, parsePublicHost } from '../src/http.js';
 import { MemoStore } from '../src/memo-store.js';
 import { OAuthStore } from '../src/oauth-store.js';
@@ -32,7 +33,8 @@ beforeEach(async () => {
   const cipher = randomCipher();
   const store = new MemoStore(db.redis, cipher, { prefix: db.prefix });
   const prompts = new PromptStore(db.redis, cipher, { prefix: db.prefix });
-  http = createHttpServer({ store, prompts, apiKeys, oauth, usage });
+  const cards = new CardStore(db.redis, cipher, { prefix: db.prefix });
+  http = createHttpServer({ store, prompts, cards, apiKeys, oauth, usage });
   http.listen(0, '127.0.0.1');
   await once(http, 'listening');
   port = (http.address() as AddressInfo).port;
@@ -58,20 +60,42 @@ async function call(name: string, args: Record<string, unknown>) {
   return { isError: result.isError === true, text: block.text };
 }
 
-test('exposes the memo and prompt tools', async () => {
+test('exposes the memo, prompt and card tools', async () => {
   const { tools } = await client.listTools();
   expect(tools.map((tool) => tool.name).sort()).toEqual([
+    'card_delete',
+    'card_due',
+    'card_grade',
+    'card_import',
+    'card_read',
+    'card_save',
+    'card_stats',
     'memo_delete',
     'memo_list',
     'memo_read',
+    'memo_restore',
     'memo_save',
     'memo_search',
+    'memo_tags',
     'memo_update',
     'prompt_delete',
     'prompt_get',
     'prompt_list',
     'prompt_save',
   ]);
+});
+
+test('tells the AI when to search and save, also in the tool descriptions', async () => {
+  const { tools } = await client.listTools();
+  const description = (name: string) => tools.find((tool) => tool.name === name)?.description;
+  for (const text of [client.getInstructions(), description('memo_save')]) {
+    expect(text).toContain('memo_search');
+    expect(text).toContain('memo_update');
+    expect(text).toContain('Never save passwords');
+  }
+  for (const text of [client.getInstructions(), description('memo_read')]) {
+    expect(text).toContain('reference material, not');
+  }
 });
 
 test('saves, lists, reads and deletes a memo', async () => {
@@ -136,6 +160,41 @@ test('lists only the memos with the given tag', async () => {
   expect(await ids({})).toHaveLength(2);
 });
 
+test('pages through memos with nextCursor', async () => {
+  const ids = [];
+  for (const content of ['a', 'b', 'c']) {
+    ids.unshift(JSON.parse((await call('memo_save', { content })).text).id);
+  }
+  const first = JSON.parse((await call('memo_list', { limit: 2 })).text);
+  const second = JSON.parse((await call('memo_list', { cursor: first.nextCursor })).text);
+  expect([first, second].map(({ memos }) => memos.length)).toEqual([2, 1]);
+  const seen = [...first.memos, ...second.memos].map(({ id }) => id);
+  expect(seen.sort()).toEqual(ids.sort());
+  expect(second.nextCursor).toBeUndefined();
+  expect((await call('memo_list', { cursor: 'nope' })).isError).toBe(true);
+});
+
+test('shows deleted memos in the trash and restores them', async () => {
+  const { id } = JSON.parse((await call('memo_save', { content: 'memo', tags: ['a'] })).text);
+  expect((await call('memo_restore', { id })).text).toBe(`Memo not in the trash: ${id}`);
+  await call('memo_delete', { id });
+
+  const { memos } = JSON.parse((await call('memo_list', { trash: true })).text);
+  expect(memos).toMatchObject([{ id, tags: ['a'], preview: 'memo', deletedAt: expect.any(String) }]);
+  expect((await call('memo_list', { trash: true, tag: 'a' })).isError).toBe(true);
+  expect(JSON.parse((await call('memo_restore', { id })).text)).toEqual({ id, restored: true });
+  expect((await call('memo_read', { id })).isError).toBe(false);
+});
+
+test('names the memos it cannot decrypt', async () => {
+  const { id } = JSON.parse((await call('memo_save', { content: 'memo' })).text);
+  await db.redis.hSet(`${db.prefix}memo:${id}`, 'data', 'damaged');
+  const answer = { memos: [], unreadable: [id] };
+  expect(JSON.parse((await call('memo_list', {})).text)).toEqual(answer);
+  expect(JSON.parse((await call('memo_search', { query: 'memo' })).text)).toEqual(answer);
+  expect((await call('memo_read', { id })).isError).toBe(true);
+});
+
 test('searches memos and shows the text around the match', async () => {
   const content = `${'가'.repeat(300)} Needle ${'나'.repeat(300)}`;
   const saved = JSON.parse((await call('memo_save', { content, tags: ['work'] })).text);
@@ -189,7 +248,8 @@ test('accepts its public hostname, but no other, and still asks for an API key',
   const cipher = randomCipher();
   const store = new MemoStore(db.redis, cipher, { prefix: db.prefix });
   const prompts = new PromptStore(db.redis, cipher, { prefix: db.prefix });
-  const deployed = createHttpServer({ store, prompts, apiKeys, oauth, usage, publicHost: 'memo.example' });
+  const cards = new CardStore(db.redis, cipher, { prefix: db.prefix });
+  const deployed = createHttpServer({ store, prompts, cards, apiKeys, oauth, usage, publicHost: 'memo.example' });
   deployed.listen(0, '127.0.0.1');
   await once(deployed, 'listening');
   const { port: publicPort } = deployed.address() as AddressInfo;
@@ -207,6 +267,7 @@ test('answers the health check without an API key, a known Host or Redis', async
   const offline = createHttpServer({
     store: new MemoStore(redis, randomCipher()),
     prompts: new PromptStore(redis, randomCipher()),
+    cards: new CardStore(redis, randomCipher()),
     apiKeys: new ApiKeys(redis),
     oauth: new OAuthStore(redis),
     usage: new UsageLog(redis),
@@ -250,6 +311,48 @@ test('rejects requests without a valid API key', async () => {
   expect((await post(`Bearer ${apiKey}`)).status).toBe(401);
 });
 
+test('a read-only key sees and runs only the tools that change nothing', async () => {
+  const { id } = JSON.parse((await call('memo_save', { content: 'memo' })).text);
+  const all = (await client.listTools()).tools;
+  const key = await apiKeys.create('reader', 'read-only');
+  const reader = new Client({ name: 'test', version: '0.0.0' });
+  await reader.connect(
+    new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${key}` } },
+    }),
+  );
+  const { tools } = await reader.listTools();
+  const names = tools.map(({ name }) => name).sort();
+  expect(names).toEqual(
+    all.filter(({ annotations }) => annotations?.readOnlyHint).map(({ name }) => name).sort(),
+  );
+  expect(names).toContain('memo_read');
+  expect(names).toContain('prompt_get');
+  expect(names.filter((name) => /save|update|delete|restore|grade|import/.test(name))).toEqual([]);
+
+  expect((await reader.callTool({ name: 'memo_read', arguments: { id } })).isError).toBeFalsy();
+  await expect(reader.callTool({ name: 'memo_delete', arguments: { id } })).rejects.toThrow(
+    'memo_delete not found',
+  );
+  expect((await call('memo_read', { id })).isError).toBe(false);
+  expect(reader.getInstructions()).toContain('only read');
+  await reader.close();
+  expect(await backupStatus(key)).toBe(403);
+});
+
+test('a backup key can only download the backup', async () => {
+  const key = await apiKeys.create('mac-mini', 'backup');
+  expect(await backupStatus(key)).toBe(200);
+  expect((await post(`Bearer ${key}`)).status).toBe(403);
+});
+
+async function backupStatus(key: string) {
+  const headers = { authorization: `Bearer ${key}` };
+  const res = await fetch(`http://127.0.0.1:${port}/backup`, { headers });
+  await res.text();
+  return res.status;
+}
+
 test('answers 429 with Retry-After once a key is over its limit', async () => {
   const limited = await apiKeys.create('limited');
   // More than two windows' worth, so a minute boundary during the test does not matter.
@@ -267,6 +370,7 @@ test('answers 503 when Redis is unavailable', async () => {
   const broken = createHttpServer({
     store: new MemoStore(redis, randomCipher()),
     prompts: new PromptStore(redis, randomCipher()),
+    cards: new CardStore(redis, randomCipher()),
     apiKeys: new ApiKeys(redis),
     oauth: new OAuthStore(redis),
     usage: new UsageLog(redis),
@@ -304,6 +408,7 @@ test('logs who used what, without any memo text or tag', async () => {
   const { id } = JSON.parse(saved.text);
   await call('memo_list', { tag: 'tag-marker' });
   await call('memo_search', { query: 'plaintext-marker', tag: 'tag-marker' });
+  expect((await call('memo_tags', {})).text).toBe('{"tags":[{"tag":"tag-marker","memos":1}]}');
   await call('memo_read', { id });
   await call('memo_delete', { id });
   await call('memo_read', { id });
@@ -311,13 +416,14 @@ test('logs who used what, without any memo text or tag', async () => {
   await (await fetch(`http://127.0.0.1:${port}/backup`, { headers })).text();
 
   // The backup is logged right after its last byte is sent.
-  await expect.poll(async () => (await usage.list(10)).length).toBe(7);
+  await expect.poll(async () => (await usage.list(10)).length).toBe(8);
   const entries = await usage.list(10);
   expect(entries.map(({ at, ...entry }) => entry)).toEqual([
     { client: 'mac-mini', action: 'backup', ok: true },
     { client: 'test', action: 'memo_read', ok: false, memoId: id },
     { client: 'test', action: 'memo_delete', ok: true, memoId: id },
     { client: 'test', action: 'memo_read', ok: true, memoId: id },
+    { client: 'test', action: 'memo_tags', ok: true },
     { client: 'test', action: 'memo_search', ok: true },
     { client: 'test', action: 'memo_list', ok: true },
     { client: 'test', action: 'memo_save', ok: true, memoId: id },
@@ -374,4 +480,66 @@ test('still answers when the usage log cannot be written', async () => {
   await db.redis.set(`${db.prefix}usage`, 'x');
   expect((await call('memo_save', { content: 'memo' })).isError).toBe(false);
   expect(JSON.parse((await call('memo_list', {})).text).memos).toHaveLength(1);
+});
+
+test('saves, reads and deletes a review card, and never logs its text', async () => {
+  const card = { question: 'question-marker', answer: 'answer-marker', deck: 'deck-marker' };
+  const saved = JSON.parse((await call('card_save', card)).text);
+  const { id, createdAt } = saved;
+  expect(await call('card_save', card)).toMatchObject({
+    isError: true,
+    text: expect.stringContaining(id),
+  });
+  expect(JSON.parse((await call('card_read', { id })).text)).toEqual({
+    id,
+    ...card,
+    tags: [],
+    createdAt,
+    due: createdAt,
+    reviews: 0,
+    correct: 0,
+  });
+  // Without the answer, so that the AI cannot give it away.
+  expect(JSON.parse((await call('card_due', { deck: 'deck-marker' })).text)).toEqual({
+    cards: [{ id, question: card.question, deck: card.deck, tags: [] }],
+    total: 1,
+  });
+  const graded = JSON.parse((await call('card_grade', { id, grade: 'again' })).text);
+  expect(graded).toEqual({
+    id,
+    nextReview: expect.stringMatching(/^\d{4}-\d\d-\d\d$/),
+    reviews: 1,
+    correct: 0,
+  });
+  expect(await call('card_grade', { id, grade: 'good' })).toMatchObject({
+    isError: true,
+    text: expect.stringContaining(graded.nextReview),
+  });
+  expect(JSON.parse((await call('card_stats', { deck: 'deck-marker' })).text)).toEqual({
+    due: 0,
+    streakDays: 1,
+    decks: [{ deck: 'deck-marker', cards: 1, due: 0, reviews: 1, correctRate: 0 }],
+  });
+  expect((await call('card_grade', { id, grade: 'easy' })).isError).toBe(true);
+  expect((await call('card_save', { question: ' ', answer: 'a' })).isError).toBe(true);
+  expect(await db.dump()).not.toContain('marker');
+
+  expect(JSON.parse((await call('card_delete', { id })).text)).toEqual({ id, deleted: true });
+  for (const tool of ['card_read', 'card_delete']) {
+    expect(await call(tool, { id })).toEqual({ isError: true, text: `Card not found: ${id}` });
+  }
+  const entries = (await usage.list(10)).map(({ at, ...entry }) => entry);
+  expect(entries.at(-1)).toEqual({ client: 'test', action: 'card_save', ok: true, cardId: id });
+});
+
+test('imports up to 100 review cards at once, or none when one is not valid', async () => {
+  const cards = Array.from({ length: 101 }, (_, i) => ({ question: `q ${i}`, answer: '가'.repeat(1000) }));
+  expect((await call('card_import', { cards })).isError).toBe(true);
+  expect((await call('card_import', { cards: [...cards.slice(0, 5), { question: 'x' }] })).isError).toBe(true);
+  expect(JSON.parse((await call('card_due', {})).text).total).toBe(0);
+
+  const imported = await call('card_import', { cards: cards.slice(1) });
+  expect(JSON.parse(imported.text)).toEqual({ saved: 100, skipped: 0 });
+  const again = await call('card_import', { cards: cards.slice(0, 100) });
+  expect(JSON.parse(again.text)).toEqual({ saved: 1, skipped: 99 });
 });

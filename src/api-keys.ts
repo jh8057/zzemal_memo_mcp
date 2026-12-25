@@ -3,13 +3,20 @@ import type { Redis } from './redis.js';
 
 const WINDOW_SECONDS = 60;
 
+/**
+ * full: everything. read-only: only the MCP tools that change nothing, and no backup.
+ * backup: only the backup, which is encrypted.
+ */
+export type Permission = 'full' | 'read-only' | 'backup';
+
 export interface ApiKeyInfo {
   name: string;
   createdAt: string;
+  permission: Permission;
 }
 
 export type Access =
-  | { status: 'allowed'; name: string }
+  | { status: 'allowed'; name: string; permission: Permission }
   | { status: 'unknown-key' }
   | { status: 'rate-limited'; retryAfterSeconds: number };
 
@@ -42,7 +49,7 @@ export class ApiKeys {
   }
 
   /** Returns the key itself. It is not stored, so this is the only time it can be shown. */
-  async create(name: string): Promise<string> {
+  async create(name: string, permission: Permission = 'full'): Promise<string> {
     if (!/^[A-Za-z0-9_-]{1,50}$/.test(name)) {
       throw new Error('name must be 1 to 50 letters, digits, "-" or "_"');
     }
@@ -50,7 +57,7 @@ export class ApiKeys {
       throw new Error(`an API key named "${name}" already exists`);
     }
     const apiKey = `memo_${randomBytes(32).toString('base64url')}`;
-    const info: ApiKeyInfo = { name, createdAt: this.#now().toISOString() };
+    const info: ApiKeyInfo = { name, createdAt: this.#now().toISOString(), permission };
     await this.#redis.hSet(this.#keysKey, hashApiKey(apiKey), JSON.stringify(info));
     return apiKey;
   }
@@ -59,7 +66,7 @@ export class ApiKeys {
   async list(): Promise<ApiKeyInfo[]> {
     const values = await this.#redis.hVals(this.#keysKey);
     return values
-      .map((value) => JSON.parse(value) as ApiKeyInfo)
+      .map(parseInfo)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
@@ -67,7 +74,7 @@ export class ApiKeys {
   async revoke(name: string): Promise<boolean> {
     const entries = Object.entries(await this.#redis.hGetAll(this.#keysKey));
     const hashes = entries
-      .filter(([, value]) => (JSON.parse(value) as ApiKeyInfo).name === name)
+      .filter(([, value]) => parseInfo(value).name === name)
       .map(([hash]) => hash);
     return hashes.length > 0 && (await this.#redis.hDel(this.#keysKey, hashes)) > 0;
   }
@@ -99,12 +106,19 @@ export class ApiKeys {
         retryAfterSeconds: WINDOW_SECONDS - (seconds % WINDOW_SECONDS),
       };
     }
-    return { status: 'allowed', name: (JSON.parse(info) as ApiKeyInfo).name };
+    const { name, permission } = parseInfo(info);
+    return { status: 'allowed', name, permission };
   }
 
   get #keysKey(): string {
     return `${this.#prefix}apikeys`;
   }
+}
+
+/** Keys from before permissions existed can do everything. */
+function parseInfo(value: string): ApiKeyInfo {
+  const info = JSON.parse(value) as Omit<ApiKeyInfo, 'permission'> & Partial<ApiKeyInfo>;
+  return { ...info, permission: info.permission ?? 'full' };
 }
 
 /** A plain hash is enough: the key is 256 random bits, so it cannot be guessed from its hash. */

@@ -12,6 +12,7 @@ import {
 } from '@modelcontextprotocol/client';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { ApiKeys } from '../src/api-keys.js';
+import { CardStore } from '../src/card-store.js';
 import { createHttpServer } from '../src/http.js';
 import { MemoStore } from '../src/memo-store.js';
 import { OAuthStore } from '../src/oauth-store.js';
@@ -44,6 +45,7 @@ beforeEach(async () => {
   http = createHttpServer({
     store: new MemoStore(redis, cipher, { prefix }),
     prompts: new PromptStore(redis, cipher, { prefix }),
+    cards: new CardStore(redis, cipher, { prefix }),
     apiKeys,
     oauth: new OAuthStore(redis, { prefix, now: () => new Date(time) }),
     usage,
@@ -109,12 +111,12 @@ async function approve(params: Record<string, string>, key = apiKey) {
 
 const token = (values: Record<string, string>) => publicFetch(`${ISSUER}/token`, form(values));
 
-async function signIn() {
+async function signIn(key = apiKey) {
   const { clientId, verifier, params } = await startSignIn();
   const res = await token({
     grant_type: 'authorization_code',
     client_id: clientId,
-    code: await approve(params),
+    code: await approve(params, key),
     code_verifier: verifier,
     redirect_uri: params.redirect_uri!,
     resource: `${ISSUER}/mcp`,
@@ -189,6 +191,33 @@ test('an MCP client finds everything by itself, signs in, and refreshes its toke
   await second.client.callTool({ name: 'memo_list', arguments: {} });
   expect(tokens!.access_token).not.toBe(firstToken);
   await second.client.close();
+});
+
+test('an app gets the permission of the key it signed in with', async () => {
+  const tools = async (accessToken: string) => {
+    const res = await publicFetch(`${ISSUER}/mcp`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    return res.text();
+  };
+  const full = await signIn();
+  expect(await tools(full.tokens.access_token)).toContain('memo_delete');
+  const reader = await signIn(await apiKeys.create('reader', 'read-only'));
+  const seen = await tools(reader.tokens.access_token);
+  expect(seen).toContain('memo_read');
+  expect(seen).not.toContain('memo_delete');
+
+  const { params } = await startSignIn();
+  const backupKey = await apiKeys.create('mac-mini', 'backup');
+  const refused = await publicFetch(authorizeUrl(params), form({ api_key: backupKey }));
+  expect(refused.status).toBe(403);
+  expect(await refused.text()).toContain('백업용 키로는 연결할 수 없습니다');
 });
 
 test('points apps from a 401 to the sign-in', async () => {

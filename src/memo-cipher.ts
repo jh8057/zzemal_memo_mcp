@@ -17,6 +17,8 @@ export class MemoCipher {
   readonly #key: Buffer;
   readonly #tagKey: Buffer;
   readonly #promptNameKey: Buffer;
+  readonly #deckKey: Buffer;
+  readonly #questionKey: Buffer;
   readonly #previous: MemoCipher | undefined;
 
   /** `previous` only reads and searches what an older key wrote. New data always uses this key. */
@@ -25,10 +27,10 @@ export class MemoCipher {
     this.#keyVersion = keyVersion;
     this.#key = key;
     this.#previous = previous;
-    this.#tagKey = Buffer.from(hkdfSync('sha256', key, '', 'zzemal-memo tag hash', KEY_BYTES));
-    this.#promptNameKey = Buffer.from(
-      hkdfSync('sha256', key, '', 'zzemal-memo prompt name hash', KEY_BYTES),
-    );
+    this.#tagKey = deriveKey(key, 'tag');
+    this.#promptNameKey = deriveKey(key, 'prompt name');
+    this.#deckKey = deriveKey(key, 'deck');
+    this.#questionKey = deriveKey(key, 'question');
   }
 
   get keyVersion(): number {
@@ -37,7 +39,7 @@ export class MemoCipher {
 
   /** Keyed, because a plain hash of a short tag could be guessed from a word list. */
   hashTag(tag: string): string {
-    return createHmac('sha256', this.#tagKey).update(tag).digest('hex');
+    return hmac(this.#tagKey, tag);
   }
 
   /** Every hash the tag can be stored under: until rotation ends, some memos have the older one. */
@@ -50,11 +52,20 @@ export class MemoCipher {
    * key, so a tag with the same text gets a different hash.
    */
   promptNameHashes(name: string): string[] {
-    const hash = createHmac('sha256', this.#promptNameKey).update(name).digest('hex');
-    return [hash, ...(this.#previous?.promptNameHashes(name) ?? [])];
+    return [hmac(this.#promptNameKey, name), ...(this.#previous?.promptNameHashes(name) ?? [])];
   }
 
-  /** The id is authenticated too, so ciphertext copied onto another memo or prompt does not decrypt. */
+  /** The same for the name of a deck of cards. */
+  deckHashes(deck: string): string[] {
+    return [hmac(this.#deckKey, deck), ...(this.#previous?.deckHashes(deck) ?? [])];
+  }
+
+  /** The same for the question of a card. */
+  questionHashes(question: string): string[] {
+    return [hmac(this.#questionKey, question), ...(this.#previous?.questionHashes(question) ?? [])];
+  }
+
+  /** The id is authenticated too, so ciphertext copied onto another entry does not decrypt. */
   encrypt(id: string, plaintext: string): Encrypted {
     const iv = randomBytes(IV_BYTES);
     const cipher = createCipheriv(ALGORITHM, this.#key, iv, { authTagLength: AUTH_TAG_BYTES });
@@ -86,6 +97,15 @@ export class MemoCipher {
       throw new Error(`${id} could not be decrypted: wrong key or damaged data`);
     }
   }
+}
+
+/** A separate key for each kind of hash. The names must never change, or nothing would be found. */
+function deriveKey(key: Buffer, hashed: string): Buffer {
+  return Buffer.from(hkdfSync('sha256', key, '', `zzemal-memo ${hashed} hash`, KEY_BYTES));
+}
+
+function hmac(key: Buffer, value: string): string {
+  return createHmac('sha256', key).update(value).digest('hex');
 }
 
 /**

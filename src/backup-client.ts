@@ -18,7 +18,7 @@ export async function downloadBackup({
   apiKey,
   directory,
   now = new Date(),
-}: BackupOptions): Promise<{ file: string; memos: number; prompts: number }> {
+}: BackupOptions): Promise<{ file: string; memos: number; prompts: number; cards: number }> {
   const url = new URL('/backup', serverUrl);
   if (url.protocol !== 'https:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
     throw new Error('the server address must use https, or the API key could be read on the way');
@@ -29,7 +29,7 @@ export async function downloadBackup({
   });
   if (!res.ok) throw new Error(`the server answered ${res.status}`);
   const text = await res.text();
-  const { memos, prompts } = parseBackup(text);
+  const { memos, prompts, cards } = parseBackup(text);
 
   await mkdir(directory, { recursive: true, mode: 0o700 });
   // 2026-01-02T03:04:05.678Z -> 20260102T030405678Z
@@ -42,5 +42,5 @@ export async function downloadBackup({
     await rm(partial, { force: true });
     throw error;
   }
-  return { file, memos: memos.length, prompts: prompts.length };
+  return { file, memos: memos.length, prompts: prompts.length, cards: cards.length };
 }

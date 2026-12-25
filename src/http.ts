@@ -7,8 +7,9 @@ import {
   toNodeHandler,
 } from '@modelcontextprotocol/node';
 import { type AuthInfo, createMcpHandler } from '@modelcontextprotocol/server';
-import type { Access, ApiKeys } from './api-keys.js';
+import type { Access, ApiKeys, Permission } from './api-keys.js';
 import { backupLines } from './backup-format.js';
+import type { CardStore } from './card-store.js';
 import { createMemoServer } from './mcp-server.js';
 import type { MemoStore } from './memo-store.js';
 import { createOAuthHttp } from './oauth-http.js';
@@ -21,6 +22,7 @@ const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 export interface HttpServerOptions {
   store: MemoStore;
   prompts: PromptStore;
+  cards: CardStore;
   apiKeys: ApiKeys;
   oauth: OAuthStore;
   usage: UsageLog;
@@ -35,19 +37,25 @@ export interface HttpServerOptions {
  * /healthz tells the host that the server is up. It does not ask Redis, because hosts call it every
  * few seconds and Upstash counts every command.
  * /mcp is a stateless MCP endpoint: every request gets a fresh MCP server.
- * /backup returns every memo and prompt, still encrypted.
- * Both need an API key. /mcp also takes the tokens of apps that signed in at the OAuth paths.
+ * /backup returns every memo, prompt and card, still encrypted.
+ * Both need an API key with permission for that path. /mcp also takes the tokens of apps that signed in at the OAuth paths.
  */
 export function createHttpServer({
   store,
   prompts,
+  cards,
   apiKeys,
   oauth,
   usage,
   publicHost,
 }: HttpServerOptions): Server {
   const handleMcp = toNodeHandler(
-    createMcpHandler(({ authInfo }) => createMemoServer(store, prompts, usage, authInfo!.clientId)),
+    createMcpHandler(({ authInfo }) =>
+      createMemoServer(store, prompts, cards, usage, {
+        client: authInfo!.clientId,
+        readOnly: !authInfo!.scopes.includes('full'),
+      }),
+    ),
   );
   // Without these, a web page could reach the local server through DNS rebinding.
   const allowedHosts = publicHost === undefined ? LOCAL_HOSTS : [...LOCAL_HOSTS, publicHost];
@@ -77,8 +85,8 @@ export function createHttpServer({
     }
     const auth =
       path === '/mcp'
-        ? await authorize(req, res, checkToken, oauthHttp?.challenge)
-        : await authorize(req, res, (apiKey) => apiKeys.check(apiKey));
+        ? await authorize(req, res, ['full', 'read-only'], checkToken, oauthHttp?.challenge)
+        : await authorize(req, res, ['full', 'backup'], (apiKey) => apiKeys.check(apiKey));
     if (!auth) return;
     if (path === '/mcp') {
       await handleMcp(Object.assign(req, { auth }), res);
@@ -90,7 +98,7 @@ export function createHttpServer({
       let ok = false;
       try {
         // On failure this drops the connection, so a partial backup never looks finished.
-        await pipeline(Readable.from(backupLines(store, prompts)), res);
+        await pipeline(Readable.from(backupLines(store, prompts, cards)), res);
         ok = true;
       } finally {
         await usage.record({ client: auth.clientId, action: 'backup', ok });
@@ -107,19 +115,25 @@ export function createHttpServer({
   });
 }
 
-/** Answers the request itself and returns null when the token is missing, wrong or over its limit. */
+/**
+ * Answers the request itself and returns null when the token is missing, wrong, over its limit or
+ * has none of the permissions. The permission of the token becomes the only scope.
+ */
 async function authorize(
   req: IncomingMessage,
   res: ServerResponse,
+  permissions: Permission[],
   check: (token: string) => Promise<Access>,
   challenge = 'Bearer',
 ): Promise<AuthInfo | null> {
   const token = /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
   const access = token ? await check(token) : { status: 'unknown-key' as const };
   if (token && access.status === 'allowed') {
-    return { token, clientId: access.name, scopes: [] };
-  }
-  if (access.status === 'rate-limited') {
+    if (permissions.includes(access.permission)) {
+      return { token, clientId: access.name, scopes: [access.permission] };
+    }
+    res.writeHead(403).end();
+  } else if (access.status === 'rate-limited') {
     res.writeHead(429, { 'Retry-After': access.retryAfterSeconds }).end();
   } else {
     res.writeHead(401, { 'WWW-Authenticate': challenge }).end();

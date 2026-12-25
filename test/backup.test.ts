@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, test } from 'vitest';
 import { ApiKeys } from '../src/api-keys.js';
 import { downloadBackup } from '../src/backup-client.js';
 import { backupLines, parseBackup } from '../src/backup-format.js';
+import { CardStore } from '../src/card-store.js';
 import { createHttpServer } from '../src/http.js';
 import type { MemoCipher } from '../src/memo-cipher.js';
 import { MemoStore } from '../src/memo-store.js';
@@ -21,6 +22,7 @@ let db: Awaited<ReturnType<typeof connectTestRedis>>;
 let cipher: MemoCipher;
 let store: MemoStore;
 let prompts: PromptStore;
+let cards: CardStore;
 let directory: string;
 let servers: Server[];
 
@@ -31,6 +33,7 @@ beforeEach(async () => {
   const options = { prefix: db.prefix, now: () => new Date((time += 1000)) };
   store = new MemoStore(db.redis, cipher, options);
   prompts = new PromptStore(db.redis, cipher, options);
+  cards = new CardStore(db.redis, cipher, options);
   directory = await mkdtemp(join(tmpdir(), 'memo-backup-'));
   servers = [];
 });
@@ -44,7 +47,7 @@ afterEach(async () => {
 function memoServer(apiKeys: ApiKeys) {
   const { redis, prefix } = db;
   const oauth = new OAuthStore(redis, { prefix });
-  return createHttpServer({ store, prompts, apiKeys, oauth, usage: new UsageLog(redis, { prefix }) });
+  return createHttpServer({ store, prompts, cards, apiKeys, oauth, usage: new UsageLog(redis, { prefix }) });
 }
 
 async function listen(server: Server) {
@@ -56,7 +59,7 @@ async function listen(server: Server) {
 
 async function backupText() {
   let text = '';
-  for await (const line of backupLines(store, prompts)) text += line;
+  for await (const line of backupLines(store, prompts, cards)) text += line;
   return text;
 }
 
@@ -65,8 +68,10 @@ test('backs up through the server and restores after everything is lost', async 
   for (let i = 0; i < 101; i++) await store.save(`plain ${i}`);
   const tagged = await store.save('plaintext-marker 비밀', ['a', 'b']);
   await store.update(tagged.id, tagged.updatedAt, { tags: ['b', 'c'] });
-  const before = await store.list(200);
+  const { memos: before } = await store.list(200);
   const prompt = await prompts.save('name-marker', 'prompt-marker');
+  const saved = await cards.save({ question: 'question-marker', answer: 'answer-marker', deck: 'deck-marker' });
+  if (saved.status !== 'saved') throw new Error('expected a new card');
 
   const apiKeys = new ApiKeys(db.redis, { prefix: db.prefix });
   const apiKey = await apiKeys.create('backup');
@@ -74,7 +79,7 @@ test('backs up through the server and restores after everything is lost', async 
   const now = new Date('2026-01-02T03:04:05.678Z');
   const { file, ...counts } = await downloadBackup({ serverUrl, apiKey, directory, now });
 
-  expect(counts).toEqual({ memos: 102, prompts: 1 });
+  expect(counts).toEqual({ memos: 102, prompts: 1, cards: 1 });
   expect(await readdir(directory)).toEqual(['memos-20260102T030405678Z.ndjson']);
   expect((await stat(file)).mode & 0o777).toBe(0o600);
   const text = await readFile(file, 'utf8');
@@ -82,13 +87,15 @@ test('backs up through the server and restores after everything is lost', async 
   expect(text).not.toContain('비밀');
 
   await db.redis.del(await db.keys());
-  expect(await restoreBackup(parseBackup(text), store, prompts)).toEqual({
+  expect(await restoreBackup(parseBackup(text), store, prompts, cards)).toEqual({
     memos: { restored: 102, skipped: 0 },
     prompts: { restored: 1, skipped: 0 },
+    cards: { restored: 1, skipped: 0 },
   });
   expect(await prompts.list()).toEqual([prompt]);
-  expect(await store.list(200)).toEqual(before);
-  expect(await store.list(10, 'b')).toEqual([before[0]]);
+  expect(await cards.read(saved.card.id)).toEqual(saved.card);
+  expect((await store.list(200)).memos).toEqual(before);
+  expect((await store.list(10, { tag: 'b' })).memos).toEqual([before[0]]);
   expect(before[0]!.updatedAt).not.toBe(tagged.updatedAt);
 });
 
@@ -101,7 +108,19 @@ test('restore keeps existing memos and brings back only missing ones', async () 
 
   expect(await store.importRecords(records)).toEqual({ restored: 1, skipped: 1 });
   expect(await store.importRecords(records)).toEqual({ restored: 0, skipped: 2 });
-  expect(await store.list(10)).toEqual([added, lost, kept]);
+  expect((await store.list(10)).memos).toEqual([added, lost, kept]);
+});
+
+test('the trash is not backed up, and restoring a backup takes memos out of it', async () => {
+  const memo = await store.save('memo', ['a']);
+  const { memos: records } = parseBackup(await backupText());
+  await store.delete(memo.id);
+  expect(parseBackup(await backupText()).memos).toEqual([]);
+
+  expect(await store.importRecords(records)).toEqual({ restored: 1, skipped: 0 });
+  expect((await store.list(10, { tag: 'a' })).memos).toEqual([memo]);
+  expect((await store.listTrash(10)).memos).toEqual([]);
+  expect(await db.keys()).toEqual(await db.keysOutsideTrash());
 });
 
 test('restores a backup from before memos could be edited', async () => {
@@ -111,7 +130,7 @@ test('restores a backup from before memos could be edited', async () => {
   await store.delete(memo.id);
 
   await store.importRecords(parseBackup(text).memos);
-  expect(await store.list(10, 'a')).toEqual([memo]);
+  expect((await store.list(10, { tag: 'a' })).memos).toEqual([memo]);
 });
 
 test('restore writes nothing when one memo cannot be decrypted', async () => {
@@ -134,11 +153,11 @@ test('restore keeps existing prompts and brings back only missing ones', async (
   await prompts.delete('lost');
   const changed = await prompts.save('kept', 'new', true);
 
-  expect((await restoreBackup(backup, store, prompts)).prompts).toEqual({ restored: 1, skipped: 1 });
+  expect((await restoreBackup(backup, store, prompts, cards)).prompts).toEqual({ restored: 1, skipped: 1 });
   expect(await prompts.list()).toEqual([changed, lost]);
 });
 
-test('restores a backup from before prompts existed', async () => {
+test('restores a backup from before prompts and cards existed', async () => {
   const memo = await store.save('memo');
   const [record] = parseBackup(await backupText()).memos;
   const text = [
@@ -148,11 +167,11 @@ test('restores a backup from before prompts existed', async () => {
     '',
   ].join('\n');
   await db.redis.del(await db.keys());
-  await restoreBackup(parseBackup(text), store, prompts);
-  expect(await store.list(10)).toEqual([memo]);
+  await restoreBackup(parseBackup(text), store, prompts, cards);
+  expect((await store.list(10)).memos).toEqual([memo]);
 });
 
-test('restore writes nothing, not even memos, when one prompt cannot be decrypted', async () => {
+test('restore writes nothing, not even memos, when one prompt or card cannot be decrypted', async () => {
   await store.save('memo');
   await prompts.save('a', 'text');
   await prompts.save('b', 'text');
@@ -161,14 +180,19 @@ test('restore writes nothing, not even memos, when one prompt cannot be decrypte
 
   const [a, b] = backup.prompts;
   const swapped = { ...backup, prompts: [a!, { ...b!, data: a!.data }] };
-  await expect(restoreBackup(swapped, store, prompts)).rejects.toThrow('could not be decrypted');
+  await expect(restoreBackup(swapped, store, prompts, cards)).rejects.toThrow('could not be decrypted');
+  await cards.save({ question: 'q', answer: 'a' });
+  const [card] = parseBackup(await backupText()).cards;
+  await db.redis.del(await db.keys());
+  const badCard = { ...backup, cards: [{ ...card!, data: a!.data }] };
+  await expect(restoreBackup(badCard, store, prompts, cards)).rejects.toThrow('could not be decrypted');
   const lostMemo = { ...backup, memos: [{ ...backup.memos[0]!, data: a!.data }] };
-  await expect(restoreBackup(lostMemo, store, prompts)).rejects.toThrow('could not be decrypted');
+  await expect(restoreBackup(lostMemo, store, prompts, cards)).rejects.toThrow('could not be decrypted');
   expect(await db.keys()).toEqual([]);
 });
 
 test('an empty notebook has a valid, empty backup', async () => {
-  expect(parseBackup(await backupText())).toEqual({ memos: [], prompts: [] });
+  expect(parseBackup(await backupText())).toEqual({ memos: [], prompts: [], cards: [] });
 });
 
 test('rejects a backup that is cut off or damaged', async () => {
@@ -180,7 +204,7 @@ test('rejects a backup that is cut off or damaged', async () => {
   for (let length = 0; length < text.length; length++) {
     expect(() => parseBackup(text.slice(0, length))).toThrow('backup');
   }
-  expect(() => parseBackup(lines.toSpliced(1, 1).join('\n'))).toThrow('should have 2 memos and prompts');
+  expect(() => parseBackup(lines.toSpliced(1, 1).join('\n'))).toThrow('should have 2 entries');
   expect(() => parseBackup(lines.toSpliced(1, 1, '{}').join('\n'))).toThrow('line 2 is not valid');
   expect(() => parseBackup(text.replace('"version":1', '"version":2'))).toThrow('line 1');
 });

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import type { MemoCipher } from '../src/memo-cipher.js';
-import { MemoStore } from '../src/memo-store.js';
+import { type Memo, MemoStore } from '../src/memo-store.js';
 import { searchWords } from '../src/search-text.js';
 import { connectTestRedis, randomCipher } from './helpers.js';
 
@@ -31,26 +31,26 @@ test('returns null for an unknown memo', async () => {
 });
 
 test('lists newest first up to the limit', async () => {
-  expect(await store.list(10)).toEqual([]);
+  expect((await store.list(10)).memos).toEqual([]);
   const first = await store.save('first');
   const second = await store.save('second');
   const third = await store.save('third');
 
-  expect(await store.list(10)).toEqual([third, second, first]);
-  expect(await store.list(2)).toEqual([third, second]);
+  expect((await store.list(10)).memos).toEqual([third, second, first]);
+  expect((await store.list(2)).memos).toEqual([third, second]);
 });
 
-test('delete removes only that memo and leaves no keys behind', async () => {
+test('delete removes only that memo and leaves no keys outside the trash', async () => {
   const kept = await store.save('keep');
   const removed = await store.save('remove');
 
   expect(await store.delete(removed.id)).toBe(true);
   expect(await store.delete(removed.id)).toBe(false);
   expect(await store.read(removed.id)).toBeNull();
-  expect(await store.list(10)).toEqual([kept]);
+  expect((await store.list(10)).memos).toEqual([kept]);
 
   await store.delete(kept.id);
-  expect(await db.keys()).toEqual([]);
+  expect(await db.keysOutsideTrash()).toEqual([]);
 });
 
 test('stores only ciphertext and the key version in Redis', async () => {
@@ -90,19 +90,19 @@ test('finds memos by exact tag, newest first up to the limit', async () => {
   const third = await store.save('third', ['idea', 'Work']);
   await store.save('untagged');
 
-  expect(await store.list(10, 'idea')).toEqual([third, second, first]);
-  expect(await store.list(2, 'idea')).toEqual([third, second]);
-  expect(await store.list(10, 'work')).toEqual([first]);
-  expect(await store.list(10, 'wor')).toEqual([]);
-  expect(await store.list(10)).toHaveLength(4);
+  expect((await store.list(10, { tag: 'idea' })).memos).toEqual([third, second, first]);
+  expect((await store.list(2, { tag: 'idea' })).memos).toEqual([third, second]);
+  expect((await store.list(10, { tag: 'work' })).memos).toEqual([first]);
+  expect((await store.list(10, { tag: 'wor' })).memos).toEqual([]);
+  expect((await store.list(10)).memos).toHaveLength(4);
 });
 
 test('treats differently typed forms of one tag as the same tag', async () => {
   const memo = await store.save('memo', ['회의'.normalize('NFD'), ' 회의 ']);
 
   expect(memo.tags).toEqual(['회의']);
-  expect(await store.list(10, '회의')).toEqual([memo]);
-  expect(await store.list(10, '회의'.normalize('NFD'))).toEqual([memo]);
+  expect((await store.list(10, { tag: '회의' })).memos).toEqual([memo]);
+  expect((await store.list(10, { tag: '회의'.normalize('NFD') })).memos).toEqual([memo]);
 });
 
 test('delete also removes the memo from its tags', async () => {
@@ -110,11 +110,11 @@ test('delete also removes the memo from its tags', async () => {
   const removed = await store.save('remove', ['a', 'b']);
 
   expect(await store.delete(removed.id)).toBe(true);
-  expect(await store.list(10, 'a')).toEqual([kept]);
-  expect(await store.list(10, 'b')).toEqual([]);
+  expect((await store.list(10, { tag: 'a' })).memos).toEqual([kept]);
+  expect((await store.list(10, { tag: 'b' })).memos).toEqual([]);
 
   await store.delete(kept.id);
-  expect(await db.keys()).toEqual([]);
+  expect(await db.keysOutsideTrash()).toEqual([]);
 });
 
 test('update changes only what is given and keeps the id, creation time and order', async () => {
@@ -126,7 +126,7 @@ test('update changes only what is given and keeps the id, creation time and orde
     status: 'updated',
     memo: edited,
   });
-  expect(await store.list(10)).toEqual([second, edited]);
+  expect((await store.list(10)).memos).toEqual([second, edited]);
 
   const retagged = { ...edited, tags: ['b', '회의'], updatedAt: '2026-01-01T00:00:04.000Z' };
   const tags = ['b', ' 회의 '.normalize('NFD'), 'b'];
@@ -143,14 +143,14 @@ test('an updated memo is found by its new tags only and can be deleted completel
   const updated = await store.read(memo.id);
 
   expect(result).toEqual({ status: 'updated', memo: updated });
-  expect(await store.list(10, 'old')).toEqual([]);
-  expect(await store.list(10, 'kept')).toEqual([updated]);
-  expect(await store.list(10, 'new')).toEqual([updated]);
+  expect((await store.list(10, { tag: 'old' })).memos).toEqual([]);
+  expect((await store.list(10, { tag: 'kept' })).memos).toEqual([updated]);
+  expect((await store.list(10, { tag: 'new' })).memos).toEqual([updated]);
 
   await store.update(memo.id, updated!.updatedAt, { tags: [] });
-  expect(await store.list(10, 'kept')).toEqual([]);
+  expect((await store.list(10, { tag: 'kept' })).memos).toEqual([]);
   expect(await store.delete(memo.id)).toBe(true);
-  expect(await db.keys()).toEqual([]);
+  expect(await db.keysOutsideTrash()).toEqual([]);
 });
 
 test('update refuses an outdated updatedAt and unknown memos', async () => {
@@ -177,7 +177,7 @@ test('only one of several simultaneous updates succeeds, even within one millise
   const updated = results.filter((result) => result.status === 'updated');
   expect(updated).toHaveLength(1);
   expect(results.filter(({ status }) => status === 'conflict')).toHaveLength(19);
-  expect(await frozen.list(10)).toEqual([updated[0]!.memo]);
+  expect((await frozen.list(10)).memos).toEqual([updated[0]!.memo]);
   // The memo, the index and one tag set.
   expect(await db.keys()).toHaveLength(3);
 });
@@ -191,7 +191,7 @@ test('a memo deleted while it is updated stays deleted', async () => {
   ]);
 
   expect(deleted.every(Boolean)).toBe(true);
-  expect(await db.keys()).toEqual([]);
+  expect(await db.keysOutsideTrash()).toEqual([]);
 });
 
 test('memos from before edits existed can be read and updated', async () => {
@@ -208,11 +208,11 @@ test('search finds memos with every word in the text or tags, newest first', asy
   const second = await store.save('업무 회의: upstash 이전'.normalize('NFD'));
   await store.save('요금만 있는 메모');
 
-  expect(await store.search(searchWords('UPSTASH 업무'), 10)).toEqual([second, first]);
-  expect(await store.search(searchWords('업무 upstash'), 1)).toEqual([second]);
-  expect(await store.search(searchWords('업무'), 10, '업무')).toEqual([first]);
-  expect(await store.search(searchWords('이전'), 10, '업무')).toEqual([]);
-  expect(await store.search(searchWords('없는말'), 10)).toEqual([]);
+  expect((await store.search(searchWords('UPSTASH 업무'), 10)).memos).toEqual([second, first]);
+  expect((await store.search(searchWords('업무 upstash'), 1)).memos).toEqual([second]);
+  expect((await store.search(searchWords('업무'), 10, '업무')).memos).toEqual([first]);
+  expect((await store.search(searchWords('이전'), 10, '업무')).memos).toEqual([]);
+  expect((await store.search(searchWords('없는말'), 10)).memos).toEqual([]);
 });
 
 test('search reaches old memos, stops once it has enough and leaves nothing in Redis', async () => {
@@ -221,11 +221,175 @@ test('search reaches old memos, stops once it has enough and leaves nothing in R
   const newest = await store.save('needle newest', ['a']);
   const keys = await db.keys();
 
-  expect(await store.search(['needle'], 10)).toEqual([newest, oldest]);
-  expect(await store.search(['needle'], 10, 'a')).toEqual([newest, oldest]);
+  expect((await store.search(['needle'], 10)).memos).toEqual([newest, oldest]);
+  expect((await store.search(['needle'], 10, 'a')).memos).toEqual([newest, oldest]);
   expect((await db.keys()).sort()).toEqual(keys.sort());
 
-  // A search that got as far as this memo would fail.
+  // A search that got as far as this memo would report it.
   await db.redis.hSet(`${db.prefix}memo:${oldest.id}`, 'data', 'damaged');
-  expect(await store.search(['needle'], 1)).toEqual([newest]);
+  expect(await store.search(['needle'], 1)).toEqual({ memos: [newest], unreadable: [] });
+});
+
+/** Every page of a list. `between` runs after each page. */
+async function allPages(from: MemoStore, limit: number, tag?: string, between = async () => {}) {
+  const found = [];
+  let after;
+  do {
+    const page = await from.list(limit, { tag, after });
+    found.push(...page.memos);
+    after = page.next;
+    await between();
+  } while (after);
+  return found;
+}
+
+test('pages through every memo once, even those saved in the same millisecond', async () => {
+  const now = () => new Date('2026-01-01T00:00:00Z');
+  const frozen = new MemoStore(db.redis, cipher, { prefix: db.prefix, now });
+  const older = await store.save('older', ['a']);
+  for (let i = 0; i < 7; i++) await frozen.save(`memo ${i}`, ['a']);
+  const { memos } = await store.list(10);
+
+  expect(memos).toHaveLength(8);
+  expect(memos[0]).toEqual(older);
+  for (const limit of [1, 2, 3, 8]) {
+    expect(await allPages(store, limit)).toEqual(memos);
+    expect(await allPages(store, limit, 'a')).toEqual(memos);
+  }
+  expect(await store.list(8)).toEqual({ memos, unreadable: [] });
+  expect((await store.list(7)).next).toBeDefined();
+});
+
+test('paging neither skips nor repeats memos when others are saved or deleted meanwhile', async () => {
+  const memos: Memo[] = [];
+  for (let i = 0; i < 9; i++) memos.unshift(await store.save(`memo ${i}`));
+
+  // Each time, a newer memo appears and the last memo that was shown goes away.
+  const shown = [2, 5];
+  const found = await allPages(store, 3, undefined, async () => {
+    await store.save('new');
+    const last = shown.shift();
+    if (last !== undefined) await store.delete(memos[last]!.id);
+  });
+  expect(found).toEqual(memos);
+});
+
+test('a memo that cannot be decrypted is reported and does not hide the others', async () => {
+  const first = await store.save('needle first', ['a']);
+  const damaged = await store.save('needle damaged', ['a']);
+  const otherKey = new MemoStore(db.redis, randomCipher(2), { prefix: db.prefix });
+  const foreign = await otherKey.save('needle foreign');
+  const last = await store.save('needle last', ['a']);
+  await db.redis.hSet(`${db.prefix}memo:${damaged.id}`, 'data', 'damaged');
+
+  const all = { memos: [last, first], unreadable: expect.arrayContaining([damaged.id, foreign.id]) };
+  expect(await store.list(10)).toEqual(all);
+  expect(await store.search(['needle'], 10)).toEqual(all);
+  const tagged = { memos: [last, first], unreadable: [damaged.id] };
+  expect(await store.list(10, { tag: 'a' })).toEqual(tagged);
+  expect(await store.search(['first'], 10, 'a')).toEqual({ memos: [first], unreadable: [damaged.id] });
+  // Paging goes on past it.
+  const page = await store.list(1, { tag: 'a', after: (await store.list(1, { tag: 'a' })).next });
+  expect(page).toMatchObject({ memos: [], unreadable: [damaged.id], next: { id: damaged.id } });
+
+  await expect(store.read(damaged.id)).rejects.toThrow('could not be decrypted');
+  await expect(store.rotateKeys()).rejects.toThrow('needs encryption key version 2');
+});
+
+test('list still fails when Redis does', async () => {
+  const { id } = await store.save('memo');
+  await db.redis.del(`${db.prefix}memo:${id}`);
+  await db.redis.set(`${db.prefix}memo:${id}`, 'not a hash');
+  await expect(store.list(10)).rejects.toThrow('WRONGTYPE');
+});
+
+test('counts the memos of each tag, the most used first', async () => {
+  expect(await store.tags()).toEqual({ tags: [], unreadable: [] });
+  // More than one batch.
+  for (let i = 0; i < 51; i++) await store.save(`memo ${i}`, ['업무']);
+  const removed = await store.save('removed', ['gone', 'b']);
+  await store.save('untagged');
+  await store.save('two', ['b', ' 업무 '.normalize('NFD')]);
+  await store.save('one', ['a']);
+  const damaged = await store.save('damaged', ['a']);
+  await store.delete(removed.id);
+  await db.redis.hSet(`${db.prefix}memo:${damaged.id}`, 'data', 'damaged');
+
+  expect(await store.tags()).toEqual({
+    tags: [
+      { tag: '업무', memos: 52 },
+      { tag: 'a', memos: 1 },
+      { tag: 'b', memos: 1 },
+    ],
+    unreadable: [damaged.id],
+  });
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+
+test('a deleted memo is only in the trash and comes back unchanged', async () => {
+  const kept = await store.save('needle kept', ['a']);
+  const memo = await store.save('needle memo', ['a', 'b']);
+  await store.delete(memo.id);
+
+  expect(await store.read(memo.id)).toBeNull();
+  expect((await store.list(10)).memos).toEqual([kept]);
+  expect((await store.search(['needle'], 10)).memos).toEqual([kept]);
+  expect((await store.tags()).tags).toEqual([{ tag: 'a', memos: 1 }]);
+  expect((await store.update(memo.id, memo.updatedAt, { content: 'x' })).status).toBe('not-found');
+  expect(await store.listTrash(10)).toEqual({
+    memos: [{ ...memo, deletedAt: '2026-01-01T00:00:03.000Z' }],
+    unreadable: [],
+  });
+
+  expect(await store.restore(kept.id)).toBe(false);
+  expect(await store.restore(memo.id)).toBe(true);
+  expect(await store.restore(memo.id)).toBe(false);
+  expect((await store.list(10)).memos).toEqual([memo, kept]);
+  expect((await store.list(10, { tag: 'b' })).memos).toEqual([memo]);
+  expect(await db.redis.ttl(`${db.prefix}memo:${memo.id}`)).toBe(-1);
+  expect(await db.redis.hExists(`${db.prefix}memo:${memo.id}`, 'deletedAt')).toBe(0);
+  expect(await db.keys()).toEqual(await db.keysOutsideTrash());
+});
+
+test('the trash lists the last deleted first, in pages', async () => {
+  const memos = [];
+  for (const content of ['a', 'b', 'c']) memos.push(await store.save(content));
+  for (const i of [1, 2, 0]) await store.delete(memos[i]!.id);
+
+  const first = await store.listTrash(2);
+  const second = await store.listTrash(2, first.next);
+  expect([...first.memos, ...second.memos].map(({ content }) => content)).toEqual(['a', 'c', 'b']);
+  expect(second.next).toBeUndefined();
+});
+
+test('Redis removes a deleted memo after 30 days, and the list leaves it out', async () => {
+  let time = Date.now();
+  const clock = new MemoStore(db.redis, cipher, { prefix: db.prefix, now: () => new Date(time) });
+  const old = await clock.save('old');
+  await clock.delete(old.id);
+  for (const key of [`trash:${old.id}`, 'trash']) {
+    const ttl = await db.redis.pTTL(db.prefix + key);
+    expect(ttl).toBeGreaterThan(30 * DAY - 60_000);
+    expect(ttl).toBeLessThanOrEqual(30 * DAY);
+  }
+
+  time += 30 * DAY;
+  expect((await clock.listTrash(10)).memos).toEqual([]);
+  const recent = await clock.save('recent');
+  await clock.delete(recent.id);
+  // Deleting also tidies away the ids of expired memos.
+  expect(await db.redis.zRange(`${db.prefix}trash`, 0, -1)).toEqual([recent.id]);
+});
+
+test('deleting and restoring at the same time never loses or doubles a memo', async () => {
+  const memos = [];
+  for (let i = 0; i < 30; i++) memos.push(await store.save(`memo ${i}`, ['a']));
+  await Promise.all(
+    memos.flatMap(({ id }) => [store.delete(id), store.restore(id), store.delete(id), store.restore(id)]),
+  );
+  const listed = (await store.list(100, { tag: 'a' })).memos;
+  const trashed = (await store.listTrash(100)).memos;
+  expect([...listed, ...trashed].map(({ id }) => id).sort()).toEqual(memos.map(({ id }) => id).sort());
+  expect((await store.list(100)).memos).toHaveLength(listed.length);
 });

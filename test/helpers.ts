@@ -19,6 +19,10 @@ export async function connectTestRedis() {
     return found;
   };
 
+  /** Without the trash, to check that a deleted memo leaves nothing else behind. */
+  const keysOutsideTrash = async () =>
+    (await keys()).filter((key) => !key.startsWith(`${prefix}trash`));
+
   /** Every key name and value as readable text, to check what Redis can see. */
   const dump = async () => {
     const lines: string[] = [];
@@ -39,5 +43,5 @@ export async function connectTestRedis() {
     await redis.close();
   };
 
-  return { redis, prefix, keys, dump, close };
+  return { redis, prefix, keys, keysOutsideTrash, dump, close };
 }
