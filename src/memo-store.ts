@@ -5,6 +5,9 @@ import { normalize } from './normalize.js';
 import type { Redis } from './redis.js';
 import { matchesAll } from './search-text.js';
 
+/** How long a deleted memo can be restored. After that, Redis removes it by itself. */
+export const TRASH_DAYS = 30;
+const TRASH_MS = TRASH_DAYS * 24 * 60 * 60 * 1000;
 const EXPORT_BATCH_SIZE = 100;
 /** Smaller, because a search that has found enough does not need the rest of its batch. */
 const SCAN_BATCH_SIZE = 50;
@@ -25,13 +28,45 @@ end
 return 1`;
 
 /**
- * Deletes a memo, unless its tag hashes changed since they were read.
- * KEYS: memo, index, tag sets. ARGV: expected tag hashes, id.
+ * Adds a memo, unless one with this id exists. Takes it out of the trash if a copy is there.
+ * KEYS: memo, index, trashed memo, trash index, tag sets. ARGV: id, score, fields and values.
  */
-const DELETE_SCRIPT = `
+const ADD_SCRIPT = `
+if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+redis.call('HSET', KEYS[1], unpack(ARGV, 3))
+redis.call('ZADD', KEYS[2], ARGV[2], ARGV[1])
+redis.call('DEL', KEYS[3])
+redis.call('ZREM', KEYS[4], ARGV[1])
+for i = 5, #KEYS do redis.call('ZADD', KEYS[i], ARGV[2], ARGV[1]) end
+return 1`;
+
+/**
+ * Moves a memo to the trash, unless its tag hashes changed since they were read.
+ * KEYS: memo, index, trashed memo, trash index, tag sets.
+ * ARGV: expected tag hashes, id, now in ms, ms to keep it, time before which trash has expired.
+ */
+const TRASH_SCRIPT = `
 if redis.call('HGET', KEYS[1], 'tagHashes') ~= ARGV[1] then return 0 end
-redis.call('DEL', KEYS[1])
-for i = 2, #KEYS do redis.call('ZREM', KEYS[i], ARGV[2]) end
+redis.call('RENAME', KEYS[1], KEYS[3])
+redis.call('PEXPIRE', KEYS[3], ARGV[4])
+redis.call('ZREMRANGEBYSCORE', KEYS[4], '-inf', ARGV[5])
+redis.call('ZADD', KEYS[4], ARGV[3], ARGV[2])
+redis.call('PEXPIRE', KEYS[4], ARGV[4])
+redis.call('ZREM', KEYS[2], ARGV[2])
+for i = 5, #KEYS do redis.call('ZREM', KEYS[i], ARGV[2]) end
+return 1`;
+
+/**
+ * Moves a memo back out of the trash, unless its tag hashes changed since they were read.
+ * KEYS: memo, index, trashed memo, trash index, tag sets. ARGV: expected tag hashes, id, score.
+ */
+const RESTORE_SCRIPT = `
+if redis.call('HGET', KEYS[3], 'tagHashes') ~= ARGV[1] then return 0 end
+redis.call('RENAME', KEYS[3], KEYS[1])
+redis.call('PERSIST', KEYS[1])
+redis.call('ZREM', KEYS[4], ARGV[2])
+redis.call('ZADD', KEYS[2], ARGV[3], ARGV[2])
+for i = 5, #KEYS do redis.call('ZADD', KEYS[i], ARGV[3], ARGV[2]) end
 return 1`;
 
 export interface Memo {
@@ -41,6 +76,10 @@ export interface Memo {
   createdAt: string;
   /** Changes with every edit. The same as createdAt until the first one. */
   updatedAt: string;
+}
+
+export interface TrashedMemo extends Memo {
+  deletedAt: string;
 }
 
 export interface MemoChanges {
@@ -58,13 +97,13 @@ export interface Position {
   score: number;
 }
 
-export interface Memos {
-  memos: Memo[];
+export interface Memos<T extends Memo = Memo> {
+  memos: T[];
   /** Ids of memos that could not be decrypted, so that one of them does not hide all the others. */
   unreadable: string[];
 }
 
-export interface Page extends Memos {
+export interface Page<T extends Memo = Memo> extends Memos<T> {
   /** Pass it as `after` to get the next page. Missing on the last page. */
   next?: Position;
 }
@@ -88,6 +127,8 @@ export interface MemoStoreOptions {
  *                                  updatedAt (missing on memos from before edits existed)
  *   {prefix}memos            zset  member = id, score = creation time in ms
  *   {prefix}tag:{tag hash}   zset  same as memos, for the memos with that tag
+ *   {prefix}trash:{id}       hash  a deleted memo, same as memo:{id}. Expires by itself
+ *   {prefix}trash            zset  member = id, score = deletion time in ms. Can still hold expired ids
  */
 export class MemoStore {
   readonly #redis: Redis;
@@ -115,7 +156,7 @@ export class MemoStore {
       createdAt,
       updatedAt: createdAt,
     };
-    await this.#write(this.#encrypt(memo));
+    await this.#add(this.#encrypt(memo));
     return memo;
   }
 
@@ -156,10 +197,27 @@ export class MemoStore {
   async list(limit: number, { tag, after }: { tag?: string; after?: Position } = {}): Promise<Page> {
     const wanted = tag === undefined ? undefined : normalize(tag);
     // One more than asked for, to know whether there is a next page.
-    const entries = await this.#newest(wanted, limit + 1, after);
+    const entries = await this.#newest(this.#listKeys(wanted), { limit: limit + 1, after });
     const page = entries.slice(0, limit);
     const found = await this.#readAll(page.map(({ id }) => id), wanted);
     return entries.length > limit ? { ...found, next: page.at(-1)! } : found;
+  }
+
+  /** Deleted memos that can still be restored, the last deleted first. */
+  async listTrash(limit: number, after?: Position): Promise<Page<TrashedMemo>> {
+    const newerThan = this.#now().getTime() - TRASH_MS;
+    const entries = await this.#newest([this.#trashIndexKey], { limit: limit + 1, after, newerThan });
+    const page = entries.slice(0, limit);
+    const deletedAt = new Map(page.map(({ id, score }) => [id, new Date(score).toISOString()]));
+    const { memos, unreadable } = decryptAll(
+      await Promise.all(page.map(({ id }) => this.#readRecord(id, this.#trashKey(id)))),
+      (record) => this.#decrypt(record),
+    );
+    return {
+      memos: memos.map((memo) => ({ ...memo, deletedAt: deletedAt.get(memo.id)! })),
+      unreadable,
+      ...(entries.length > limit ? { next: page.at(-1)! } : {}),
+    };
   }
 
   /**
@@ -199,7 +257,7 @@ export class MemoStore {
   /** Every memo, or every memo with the tag, newest first and in batches. */
   async *#scan(tag?: string): AsyncGenerator<Memos> {
     // All ids at once, so memos saved or deleted meanwhile do not shift the next batch.
-    const ids = (await this.#newest(tag)).map(({ id }) => id);
+    const ids = (await this.#newest(this.#listKeys(tag))).map(({ id }) => id);
     for (let start = 0; start < ids.length; start += SCAN_BATCH_SIZE) {
       yield this.#readAll(ids.slice(start, start + SCAN_BATCH_SIZE), tag);
     }
@@ -207,45 +265,52 @@ export class MemoStore {
 
   /** Reads the memos in the given order. With a tag, `ids` must come from that tag. */
   async #readAll(ids: string[], tag?: string): Promise<Memos> {
-    // Redis errors still fail the whole call. Only a memo that does not decrypt is set apart.
     const records = await Promise.all(ids.map((id) => this.#readRecord(id)));
-    const found: Memos = { memos: [], unreadable: [] };
-    for (const record of records) {
-      if (record === null) continue; // Deleted since the ids were read.
-      let memo;
-      try {
-        memo = this.#decrypt(record);
-      } catch {
-        found.unreadable.push(record.id);
-        continue;
-      }
-      // The memo can also have lost the tag since the ids were read.
-      if (tag === undefined || memo.tags.includes(tag)) found.memos.push(memo);
-    }
-    return found;
+    const { memos, unreadable } = decryptAll(records, (record) => this.#decrypt(record));
+    // A memo can have lost the tag since the ids were read.
+    return { memos: memos.filter(({ tags }) => tag === undefined || tags.includes(tag)), unreadable };
   }
 
-  /** Returns false when there was no such memo. */
+  /** Moves the memo to the trash. Returns false when there was no such memo. */
   async delete(id: string): Promise<boolean> {
     while (true) {
       const tagHashes = await this.#redis.hGet(this.#memoKey(id), 'tagHashes');
       if (tagHashes === null) return false;
-      const tagKeys = splitTagHashes(tagHashes).map((hash) => this.#tagKey(hash));
-      const deleted = await this.#redis.eval(DELETE_SCRIPT, {
-        keys: [this.#memoKey(id), this.#indexKey, ...tagKeys],
-        arguments: [tagHashes, id],
+      const now = this.#now().getTime();
+      const deleted = await this.#redis.eval(TRASH_SCRIPT, {
+        keys: this.#allKeys(id, splitTagHashes(tagHashes)),
+        arguments: [tagHashes, id, String(now), String(TRASH_MS), String(now - TRASH_MS)],
       });
       // 0 means an edit or a key rotation replaced the tag hashes, or someone else deleted the memo.
       if (deleted === 1) return true;
     }
   }
 
-  /** Every memo, oldest first and still encrypted, for backups. */
-  async *exportRecords(): AsyncGenerator<MemoRecord> {
-    const ids = await this.#redis.zRange(this.#indexKey, 0, -1);
+  /** Takes a memo out of the trash, unchanged. Returns false when it is not there. */
+  async restore(id: string): Promise<boolean> {
+    while (true) {
+      const record = await this.#readRecord(id, this.#trashKey(id));
+      if (record === null) return false;
+      const { tagHashes, createdAt } = record;
+      const restored = await this.#redis.eval(RESTORE_SCRIPT, {
+        keys: this.#allKeys(id, tagHashes),
+        arguments: [tagHashes.join(','), id, String(Date.parse(createdAt))],
+      });
+      // 0 means a key rotation replaced the tag hashes, or someone else restored the memo.
+      if (restored === 1) return true;
+    }
+  }
+
+  /** Every memo, oldest first and still encrypted, for backups. Leaves out the trash. */
+  exportRecords(): AsyncGenerator<MemoRecord> {
+    return this.#records(this.#indexKey, (id) => this.#memoKey(id));
+  }
+
+  async *#records(indexKey: string, keyOf: (id: string) => string): AsyncGenerator<MemoRecord> {
+    const ids = await this.#redis.zRange(indexKey, 0, -1);
     for (let start = 0; start < ids.length; start += EXPORT_BATCH_SIZE) {
       const batch = ids.slice(start, start + EXPORT_BATCH_SIZE);
-      const records = await Promise.all(batch.map((id) => this.#readRecord(id)));
+      const records = await Promise.all(batch.map((id) => this.#readRecord(id, keyOf(id))));
       // A memo deleted since the ids were read comes back as null.
       for (const record of records) if (record !== null) yield record;
     }
@@ -253,6 +318,7 @@ export class MemoStore {
 
   /**
    * Adds memos from a backup and leaves existing ones as they are, so it is safe to run again.
+   * Memos in the trash come back as they were in the backup.
    * Writes nothing unless the configured keys can decrypt every memo.
    */
   async importRecords(records: MemoRecord[]): Promise<{ restored: number; skipped: number }> {
@@ -260,26 +326,27 @@ export class MemoStore {
 
     let restored = 0;
     for (const record of records) {
-      if (await this.#redis.exists(this.#memoKey(record.id))) continue;
-      await this.#write(this.#withCurrentKey(record));
-      restored++;
+      if (await this.#add(this.#withCurrentKey(record))) restored++;
     }
     return { restored, skipped: records.length - restored };
   }
 
   /**
    * Encrypts every memo that still uses the previous key with the current one, and rebuilds its tag
-   * hashes. Each memo changes in one step, so it is safe to stop, run again, or use the server
+   * hashes. Includes the trash, where the time left does not change. Each memo changes in one step, so it is safe to stop, run again, or use the server
    * meanwhile.
    */
   async rotateKeys(): Promise<{ rotated: number; skipped: number }> {
     let rotated = 0;
     let skipped = 0;
-    for await (const record of this.exportRecords()) {
+    const rotate = async (record: MemoRecord, trashed: boolean) => {
       const outdated = record.keyVersion !== this.#cipher.keyVersion;
-      if (outdated && (await this.#replace(record, this.#withCurrentKey(record)))) rotated++;
+      if (outdated && (await this.#replace(record, this.#withCurrentKey(record), trashed))) rotated++;
       else skipped++;
-    }
+    };
+    for await (const record of this.exportRecords()) await rotate(record, false);
+    const trash = this.#records(this.#trashIndexKey, (id) => this.#trashKey(id));
+    for await (const record of trash) await rotate(record, true);
     return { rotated, skipped };
   }
 
@@ -302,8 +369,8 @@ export class MemoStore {
   }
 
   /** Still encrypted. Returns null when there is no such memo. */
-  async #readRecord(id: string): Promise<MemoRecord | null> {
-    const fields = await this.#redis.hGetAll(this.#memoKey(id));
+  async #readRecord(id: string, key = this.#memoKey(id)): Promise<MemoRecord | null> {
+    const fields = await this.#redis.hGetAll(key);
     const { data, keyVersion, createdAt, updatedAt = createdAt, tagHashes } = fields;
     if (
       data === undefined ||
@@ -324,13 +391,16 @@ export class MemoStore {
   }
 
   /** Returns false when the memo was deleted or changed since `old` was read. */
-  async #replace(old: MemoRecord, replacement: MemoRecord): Promise<boolean> {
+  async #replace(old: MemoRecord, replacement: MemoRecord, trashed = false): Promise<boolean> {
     const { id, createdAt, updatedAt, keyVersion, tagHashes, data } = replacement;
     const replaced = await this.#redis.eval(REPLACE_SCRIPT, {
-      keys: [
-        this.#memoKey(id),
-        ...[...old.tagHashes, ...tagHashes].map((hash) => this.#tagKey(hash)),
-      ],
+      // A memo in the trash is in no tag set.
+      keys: trashed
+        ? [this.#trashKey(id)]
+        : [
+            this.#memoKey(id),
+            ...[...old.tagHashes, ...tagHashes].map((hash) => this.#tagKey(hash)),
+          ],
       arguments: [
         old.data,
         data,
@@ -338,7 +408,7 @@ export class MemoStore {
         tagHashes.join(','),
         id,
         String(Date.parse(createdAt)),
-        String(old.tagHashes.length),
+        String(trashed ? 0 : old.tagHashes.length),
         updatedAt,
       ],
     });
@@ -356,15 +426,21 @@ export class MemoStore {
     return (await transaction.exec()) as unknown as { value: string; score: number }[][];
   }
 
+  /** The sorted sets that together list every memo, or every memo with the tag. */
+  #listKeys(tag?: string): string[] {
+    if (tag === undefined) return [this.#indexKey];
+    return this.#cipher.searchHashes(tag).map((hash) => this.#tagKey(hash));
+  }
+
   /**
    * Without a limit, every entry. Memos saved in the same millisecond are in descending order of id,
    * as Redis sorts them, so `after` continues at the right one of them.
    */
-  async #newest(tag: string | undefined, limit?: number, after?: Position): Promise<Position[]> {
-    const keys =
-      tag === undefined
-        ? [this.#indexKey]
-        : this.#cipher.searchHashes(tag).map((hash) => this.#tagKey(hash));
+  async #newest(
+    keys: string[],
+    { limit, after, newerThan }: { limit?: number; after?: Position; newerThan?: number } = {},
+  ): Promise<Position[]> {
+    const end = newerThan === undefined ? '-inf' : `(${newerThan}`;
     const options = {
       BY: 'SCORE',
       REV: true,
@@ -372,10 +448,10 @@ export class MemoStore {
     } as const;
     const ranges =
       after === undefined
-        ? keys.map((key) => [key, '+inf', '-inf', options] as const)
+        ? keys.map((key) => [key, '+inf', end, options] as const)
         : keys.flatMap((key) => [
             [key, after.score, after.score, { BY: 'SCORE' }] as const,
-            [key, `(${after.score}`, '-inf', options] as const,
+            [key, `(${after.score}`, end, options] as const,
           ]);
     const entries = (await this.#readRanges(ranges)).flat();
     return entries
@@ -385,21 +461,32 @@ export class MemoStore {
       .slice(0, limit);
   }
 
-  async #write(record: MemoRecord): Promise<void> {
+  /** Returns false, and changes nothing, when there is a memo with this id outside the trash. */
+  async #add(record: MemoRecord): Promise<boolean> {
     const { id, createdAt, updatedAt, keyVersion, tagHashes, data } = record;
-    const entry = { score: Date.parse(createdAt), value: id };
-    const transaction = this.#redis
-      .multi()
-      .hSet(this.#memoKey(id), {
-        data,
-        keyVersion,
-        tagHashes: tagHashes.join(','),
-        createdAt,
-        updatedAt,
-      })
-      .zAdd(this.#indexKey, entry);
-    for (const hash of tagHashes) transaction.zAdd(this.#tagKey(hash), entry);
-    await transaction.exec();
+    const fields = {
+      data,
+      keyVersion: String(keyVersion),
+      tagHashes: tagHashes.join(','),
+      createdAt,
+      updatedAt,
+    };
+    const added = await this.#redis.eval(ADD_SCRIPT, {
+      keys: this.#allKeys(id, tagHashes),
+      arguments: [id, String(Date.parse(createdAt)), ...Object.entries(fields).flat()],
+    });
+    return added === 1;
+  }
+
+  /** Every key a memo can be in, in the order that the scripts expect. */
+  #allKeys(id: string, tagHashes: string[]): string[] {
+    return [
+      this.#memoKey(id),
+      this.#indexKey,
+      this.#trashKey(id),
+      this.#trashIndexKey,
+      ...tagHashes.map((hash) => this.#tagKey(hash)),
+    ];
   }
 
   get #indexKey(): string {
@@ -410,6 +497,14 @@ export class MemoStore {
     return `${this.#prefix}memo:${id}`;
   }
 
+  get #trashIndexKey(): string {
+    return `${this.#prefix}trash`;
+  }
+
+  #trashKey(id: string): string {
+    return `${this.#prefix}trash:${id}`;
+  }
+
   #tagKey(hash: string): string {
     return `${this.#prefix}tag:${hash}`;
   }
@@ -417,6 +512,20 @@ export class MemoStore {
 
 function normalizeTags(tags: string[]): string[] {
   return [...new Set(tags.map(normalize))];
+}
+
+/** Skips nulls, which are memos deleted since their ids were read. */
+function decryptAll(records: (MemoRecord | null)[], decrypt: (record: MemoRecord) => Memo): Memos {
+  const found: Memos = { memos: [], unreadable: [] };
+  for (const record of records) {
+    if (record === null) continue;
+    try {
+      found.memos.push(decrypt(record));
+    } catch {
+      found.unreadable.push(record.id);
+    }
+  }
+  return found;
 }
 
 function splitTagHashes(value: string | null | undefined): string[] {

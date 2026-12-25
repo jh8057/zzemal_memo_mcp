@@ -64,6 +64,7 @@ test('exposes the memo and prompt tools', async () => {
     'memo_delete',
     'memo_list',
     'memo_read',
+    'memo_restore',
     'memo_save',
     'memo_search',
     'memo_tags',
@@ -162,6 +163,18 @@ test('pages through memos with nextCursor', async () => {
   expect(seen.sort()).toEqual(ids.sort());
   expect(second.nextCursor).toBeUndefined();
   expect((await call('memo_list', { cursor: 'nope' })).isError).toBe(true);
+});
+
+test('shows deleted memos in the trash and restores them', async () => {
+  const { id } = JSON.parse((await call('memo_save', { content: 'memo', tags: ['a'] })).text);
+  expect((await call('memo_restore', { id })).text).toBe(`Memo not in the trash: ${id}`);
+  await call('memo_delete', { id });
+
+  const { memos } = JSON.parse((await call('memo_list', { trash: true })).text);
+  expect(memos).toMatchObject([{ id, tags: ['a'], preview: 'memo', deletedAt: expect.any(String) }]);
+  expect((await call('memo_list', { trash: true, tag: 'a' })).isError).toBe(true);
+  expect(JSON.parse((await call('memo_restore', { id })).text)).toEqual({ id, restored: true });
+  expect((await call('memo_read', { id })).isError).toBe(false);
 });
 
 test('names the memos it cannot decrypt', async () => {

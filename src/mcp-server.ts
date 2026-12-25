@@ -1,6 +1,6 @@
 import { type CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import type { Memo, Memos, MemoStore, Position } from './memo-store.js';
+import { type Memo, type Memos, type MemoStore, type Position, TRASH_DAYS } from './memo-store.js';
 import { normalize } from './normalize.js';
 import type { PromptStore } from './prompt-store.js';
 import { previewAround, searchWords } from './search-text.js';
@@ -113,20 +113,28 @@ export function createMemoServer(
     {
       title: 'List memos',
       description:
-        'List memos, newest first, with the tags and a short preview of each. Pass tag to get only the memos with exactly that tag. When truncated is true, use memo_read for the full text. When nextCursor is present there are older memos: call again with it as cursor and the same tag. ' +
+        'List memos, newest first, with the tags and a short preview of each. Pass tag to get only the memos with exactly that tag. When truncated is true, use memo_read for the full text. When nextCursor is present there are older memos: call again with it as cursor and the same tag or trash. Pass trash: true to see deleted memos that memo_restore can bring back, the last deleted first. ' +
         UNREADABLE,
-      inputSchema: z.object({
-        limit: z.number().int().min(1).max(100).default(20).describe('Maximum number of memos'),
-        tag: memoTag.optional().describe('Only memos with exactly this tag (case-sensitive)'),
-        cursor: listCursor
-          .optional()
-          .describe('nextCursor of the previous page. Omit for the newest memos'),
-      }),
+      inputSchema: z
+        .object({
+          limit: z.number().int().min(1).max(100).default(20).describe('Maximum number of memos'),
+          tag: memoTag.optional().describe('Only memos with exactly this tag (case-sensitive)'),
+          cursor: listCursor
+            .optional()
+            .describe('nextCursor of the previous page. Omit for the newest memos'),
+          trash: z
+            .boolean()
+            .default(false)
+            .describe('List deleted memos instead. Cannot be combined with tag'),
+        })
+        .refine(({ tag, trash }) => !trash || tag === undefined, 'trash cannot be combined with tag'),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    ({ limit, tag, cursor }) =>
+    ({ limit, tag, cursor, trash }) =>
       logged({ action: 'memo_list' }, async () => {
-        const { next, ...found } = await store.list(limit, { tag, after: cursor });
+        const { next, ...found } = trash
+          ? await store.listTrash(limit, cursor)
+          : await store.list(limit, { tag, after: cursor });
         return json({
           ...summaries(found),
           // Left out of the JSON on the last page.
@@ -283,7 +291,7 @@ export function createMemoServer(
     'memo_delete',
     {
       title: 'Delete memo',
-      description: 'Permanently delete one memo by id. This cannot be undone.',
+      description: `Move one memo to the trash by id. memo_restore can bring it back for ${TRASH_DAYS} days, then it is gone for good.`,
       inputSchema: z.object({ id: memoId }),
       annotations: {
         readOnlyHint: false,
@@ -295,6 +303,23 @@ export function createMemoServer(
     ({ id }) =>
       logged({ action: 'memo_delete', memoId: id }, async () =>
         (await store.delete(id)) ? json({ id, deleted: true }) : notFound(id),
+      ),
+  );
+
+  server.registerTool(
+    'memo_restore',
+    {
+      title: 'Restore memo',
+      description:
+        'Bring back a deleted memo from the trash, with the same id, text and tags. Find its id with memo_list and trash: true.',
+      inputSchema: z.object({ id: memoId }),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    },
+    ({ id }) =>
+      logged({ action: 'memo_restore', memoId: id }, async () =>
+        (await store.restore(id))
+          ? json({ id, restored: true })
+          : failure(`Memo not in the trash: ${id}`),
       ),
   );
 
@@ -350,8 +375,8 @@ export function createMemoServer(
 }
 
 /** Without words, the preview is the start of the text. */
-function summary({ id, content, tags, createdAt, updatedAt }: Memo, words: string[] = []) {
-  return { id, createdAt, updatedAt, tags, ...previewAround(content, words, PREVIEW_LENGTH) };
+function summary({ content, ...rest }: Memo, words: string[] = []) {
+  return { ...rest, ...previewAround(content, words, PREVIEW_LENGTH) };
 }
 
 function summaries({ memos, unreadable }: Memos, words?: string[]) {

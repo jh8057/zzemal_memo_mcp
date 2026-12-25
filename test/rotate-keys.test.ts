@@ -60,11 +60,11 @@ test('the server finds, saves and deletes memos of both keys during a rotation',
   expect((await during.list(2, { tag: 'work' })).memos).toEqual([new2, old2]);
   expect((await during.search(['old'], 10, 'work')).memos).toEqual([old2, old1]);
   expect(await during.delete(old2.id)).toBe(true);
-  expect(await during.rotateKeys()).toEqual({ rotated: 1, skipped: 2 });
+  expect(await during.rotateKeys()).toEqual({ rotated: 2, skipped: 2 });
   expect((await after.list(10, { tag: 'work' })).memos).toEqual([new2, new1, old1]);
 });
 
-test('a memo deleted while keys rotate stays deleted and leaves nothing behind', async () => {
+test('a memo deleted while keys rotate stays deleted and leaves nothing outside the trash', async () => {
   const ids = [];
   for (let i = 0; i < 60; i++) ids.push((await before.save(`memo ${i}`, ['a', 'b'])).id);
 
@@ -73,7 +73,7 @@ test('a memo deleted while keys rotate stays deleted and leaves nothing behind',
     Promise.all(ids.map((id) => during.delete(id))),
   ]);
   expect(deleted.every(Boolean)).toBe(true);
-  expect(await db.keys()).toEqual([]);
+  expect(await db.keysOutsideTrash()).toEqual([]);
 });
 
 test('two rotations at the same time do not harm each other', async () => {
@@ -150,4 +150,20 @@ test('paging through a tag finds memos of both keys once while keys rotate', asy
   const third = await during.list(5, { tag: 'a', after: second.next });
   expect([...first.memos, ...second.memos, ...third.memos]).toEqual(memos);
   expect(third.next).toBeUndefined();
+});
+
+test('rotates the trash too, without changing how long it is kept', async () => {
+  const memo = await before.save('memo', ['a']);
+  await before.delete(memo.id);
+  const key = `${db.prefix}trash:${memo.id}`;
+  await db.redis.pExpire(key, 5_000_000);
+
+  expect(await during.rotateKeys()).toEqual({ rotated: 1, skipped: 0 });
+  const ttl = await db.redis.pTTL(key);
+  expect(ttl).toBeGreaterThan(4_900_000);
+  expect(ttl).toBeLessThanOrEqual(5_000_000);
+  expect((await after.list(10, { tag: 'a' })).memos).toEqual([]);
+  expect((await after.listTrash(10)).memos).toMatchObject([{ content: 'memo' }]);
+  expect(await after.restore(memo.id)).toBe(true);
+  expect((await after.list(10, { tag: 'a' })).memos).toEqual([memo]);
 });

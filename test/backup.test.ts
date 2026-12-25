@@ -104,6 +104,18 @@ test('restore keeps existing memos and brings back only missing ones', async () 
   expect((await store.list(10)).memos).toEqual([added, lost, kept]);
 });
 
+test('the trash is not backed up, and restoring a backup takes memos out of it', async () => {
+  const memo = await store.save('memo', ['a']);
+  const { memos: records } = parseBackup(await backupText());
+  await store.delete(memo.id);
+  expect(parseBackup(await backupText()).memos).toEqual([]);
+
+  expect(await store.importRecords(records)).toEqual({ restored: 1, skipped: 0 });
+  expect((await store.list(10, { tag: 'a' })).memos).toEqual([memo]);
+  expect((await store.listTrash(10)).memos).toEqual([]);
+  expect(await db.keys()).toEqual(await db.keysOutsideTrash());
+});
+
 test('restores a backup from before memos could be edited', async () => {
   const memo = await store.save('memo', ['a']);
   const text = (await backupText()).replace(/"updatedAt":"[^"]*",/, '');
