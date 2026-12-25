@@ -83,7 +83,9 @@ export function createMemoServer(
           .array(memoTag)
           .max(MAX_TAGS)
           .default([])
-          .describe('Tags for finding the memo later with memo_list'),
+          .describe(
+            'Tags for finding the memo later. Call memo_tags first, and when an existing tag fits use exactly that one instead of a new word for the same thing',
+          ),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
@@ -206,6 +208,21 @@ export function createMemoServer(
   );
 
   server.registerTool(
+    'memo_tags',
+    {
+      title: 'List tags',
+      description: `List every tag in use with its number of memos, the most used first. ${UNREADABLE}`,
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    () =>
+      logged({ action: 'memo_tags' }, async () => {
+        const { tags, unreadable } = await store.tags();
+        return json({ tags, ...reportUnreadable(unreadable) });
+      }),
+  );
+
+  server.registerTool(
     'memo_delete',
     {
       title: 'Delete memo',
@@ -316,9 +333,13 @@ function summary({ id, content, tags, createdAt, updatedAt }: Memo, words: strin
 function summaries({ memos, unreadable }: Memos, words?: string[]) {
   return {
     memos: memos.map((memo) => summary(memo, words)),
-    // Left out of the JSON when there is nothing to report, as it almost always is.
-    unreadable: unreadable.length > 0 ? unreadable : undefined,
+    ...reportUnreadable(unreadable),
   };
+}
+
+/** Nothing when there is nothing to report, as is almost always the case. */
+function reportUnreadable(unreadable: string[]) {
+  return unreadable.length > 0 ? { unreadable } : {};
 }
 
 function json(value: unknown): CallToolResult {

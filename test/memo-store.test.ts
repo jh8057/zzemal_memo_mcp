@@ -302,3 +302,25 @@ test('list still fails when Redis does', async () => {
   await db.redis.set(`${db.prefix}memo:${id}`, 'not a hash');
   await expect(store.list(10)).rejects.toThrow('WRONGTYPE');
 });
+
+test('counts the memos of each tag, the most used first', async () => {
+  expect(await store.tags()).toEqual({ tags: [], unreadable: [] });
+  // More than one batch.
+  for (let i = 0; i < 51; i++) await store.save(`memo ${i}`, ['업무']);
+  const removed = await store.save('removed', ['gone', 'b']);
+  await store.save('untagged');
+  await store.save('two', ['b', ' 업무 '.normalize('NFD')]);
+  await store.save('one', ['a']);
+  const damaged = await store.save('damaged', ['a']);
+  await store.delete(removed.id);
+  await db.redis.hSet(`${db.prefix}memo:${damaged.id}`, 'data', 'damaged');
+
+  expect(await store.tags()).toEqual({
+    tags: [
+      { tag: '업무', memos: 52 },
+      { tag: 'a', memos: 1 },
+      { tag: 'b', memos: 1 },
+    ],
+    unreadable: [damaged.id],
+  });
+});

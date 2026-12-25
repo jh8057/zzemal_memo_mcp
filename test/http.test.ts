@@ -66,6 +66,7 @@ test('exposes the memo and prompt tools', async () => {
     'memo_read',
     'memo_save',
     'memo_search',
+    'memo_tags',
     'memo_update',
     'prompt_delete',
     'prompt_get',
@@ -327,6 +328,7 @@ test('logs who used what, without any memo text or tag', async () => {
   const { id } = JSON.parse(saved.text);
   await call('memo_list', { tag: 'tag-marker' });
   await call('memo_search', { query: 'plaintext-marker', tag: 'tag-marker' });
+  expect((await call('memo_tags', {})).text).toBe('{"tags":[{"tag":"tag-marker","memos":1}]}');
   await call('memo_read', { id });
   await call('memo_delete', { id });
   await call('memo_read', { id });
@@ -334,13 +336,14 @@ test('logs who used what, without any memo text or tag', async () => {
   await (await fetch(`http://127.0.0.1:${port}/backup`, { headers })).text();
 
   // The backup is logged right after its last byte is sent.
-  await expect.poll(async () => (await usage.list(10)).length).toBe(7);
+  await expect.poll(async () => (await usage.list(10)).length).toBe(8);
   const entries = await usage.list(10);
   expect(entries.map(({ at, ...entry }) => entry)).toEqual([
     { client: 'mac-mini', action: 'backup', ok: true },
     { client: 'test', action: 'memo_read', ok: false, memoId: id },
     { client: 'test', action: 'memo_delete', ok: true, memoId: id },
     { client: 'test', action: 'memo_read', ok: true, memoId: id },
+    { client: 'test', action: 'memo_tags', ok: true },
     { client: 'test', action: 'memo_search', ok: true },
     { client: 'test', action: 'memo_list', ok: true },
     { client: 'test', action: 'memo_save', ok: true, memoId: id },

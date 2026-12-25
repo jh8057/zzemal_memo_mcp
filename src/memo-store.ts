@@ -7,7 +7,7 @@ import { matchesAll } from './search-text.js';
 
 const EXPORT_BATCH_SIZE = 100;
 /** Smaller, because a search that has found enough does not need the rest of its batch. */
-const SEARCH_BATCH_SIZE = 50;
+const SCAN_BATCH_SIZE = 50;
 
 /**
  * Replaces a memo's ciphertext and tag hashes, unless the memo was deleted or changed meanwhile.
@@ -169,21 +169,40 @@ export class MemoStore {
    */
   async search(words: string[], limit: number, tag?: string): Promise<Memos> {
     const wanted = tag === undefined ? undefined : normalize(tag);
-    // All ids at once, so memos saved or deleted meanwhile do not shift the next batch.
-    const ids = (await this.#newest(wanted)).map(({ id }) => id);
     const found: Memos = { memos: [], unreadable: [] };
-    for (
-      let start = 0;
-      start < ids.length && found.memos.length < limit;
-      start += SEARCH_BATCH_SIZE
-    ) {
-      const batch = await this.#readAll(ids.slice(start, start + SEARCH_BATCH_SIZE), wanted);
-      found.unreadable.push(...batch.unreadable);
+    for await (const { memos, unreadable } of this.#scan(wanted)) {
+      found.unreadable.push(...unreadable);
       found.memos.push(
-        ...batch.memos.filter(({ content, tags }) => matchesAll(words, [content, ...tags])),
+        ...memos.filter(({ content, tags }) => matchesAll(words, [content, ...tags])),
       );
+      if (found.memos.length >= limit) break;
     }
     return { ...found, memos: found.memos.slice(0, limit) };
+  }
+
+  /** Every tag in use, the most used first. Decrypts every memo, because Redis only has hashes. */
+  async tags(): Promise<{ tags: { tag: string; memos: number }[]; unreadable: string[] }> {
+    const counts = new Map<string, number>();
+    const unreadable: string[] = [];
+    for await (const batch of this.#scan()) {
+      unreadable.push(...batch.unreadable);
+      for (const tag of batch.memos.flatMap(({ tags }) => tags)) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    const tags = [...counts]
+      .map(([tag, memos]) => ({ tag, memos }))
+      .sort((a, b) => b.memos - a.memos || a.tag.localeCompare(b.tag));
+    return { tags, unreadable };
+  }
+
+  /** Every memo, or every memo with the tag, newest first and in batches. */
+  async *#scan(tag?: string): AsyncGenerator<Memos> {
+    // All ids at once, so memos saved or deleted meanwhile do not shift the next batch.
+    const ids = (await this.#newest(tag)).map(({ id }) => id);
+    for (let start = 0; start < ids.length; start += SCAN_BATCH_SIZE) {
+      yield this.#readAll(ids.slice(start, start + SCAN_BATCH_SIZE), tag);
+    }
   }
 
   /** Reads the memos in the given order. With a tag, `ids` must come from that tag. */
