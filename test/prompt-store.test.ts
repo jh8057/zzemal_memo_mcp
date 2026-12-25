@@ -42,10 +42,10 @@ test('replaces a prompt only when asked to, and lists the last change first', as
   expect((await before.get('a'))?.content).toBe('first');
 
   const a = await before.save('a', 'second', true);
-  expect(await before.list()).toEqual([a, b]);
+  expect(await before.list()).toEqual({ prompts: [a, b], unreadable: [] });
   expect(await before.delete('a')).toBe(true);
   expect(await before.delete('a')).toBe(false);
-  expect(await before.list()).toEqual([b]);
+  expect((await before.list()).prompts).toEqual([b]);
 });
 
 test('only one of several saves at the same time gets the name', async () => {
@@ -81,12 +81,36 @@ test('a memo cannot pass as a prompt, a prompt as a memo, or a prompt as another
   await expect(memos.read(memo.id)).rejects.toThrow('could not be decrypted');
 });
 
+test('a prompt that cannot be decrypted is reported and does not hide the others', async () => {
+  const first = await before.save('first', 'text');
+  const damaged = await before.save('damaged', 'text');
+  // Saved with a key that the server does not have.
+  const foreign = await after.save('foreign', 'text');
+  const last = await before.save('last', 'text');
+  const promptsKey = `${db.prefix}prompts`;
+  const hash = oldCipher.promptNameHashes('damaged')[0]!;
+  const value = JSON.parse((await db.redis.hGet(promptsKey, hash))!);
+  await db.redis.hSet(promptsKey, hash, JSON.stringify({ ...value, data: 'damaged' }));
+
+  expect(await before.list()).toEqual({
+    prompts: [last, first],
+    unreadable: [foreign!.updatedAt, damaged!.updatedAt],
+  });
+  await expect(before.get('damaged')).rejects.toThrow('could not be decrypted');
+  await expect(during.rotateKeys()).rejects.toThrow('could not be decrypted');
+
+  // Its name still works for replacing it. With both keys, only the damaged one was unreadable.
+  expect((await during.list()).unreadable).toEqual([damaged!.updatedAt]);
+  const replaced = await during.save('damaged', 'new', true);
+  expect(await during.list()).toEqual({ prompts: [replaced, last, foreign, first], unreadable: [] });
+});
+
 test('moves every prompt to the new key and still finds it by name', async () => {
   const a = await before.save('a', 'text a');
   const b = await before.save('b', 'text b');
   expect(await during.rotateKeys()).toEqual({ rotated: 2, skipped: 0 });
   expect(await after.get('a')).toEqual(a);
-  expect(await after.list()).toEqual([b, a]);
+  expect(await after.list()).toEqual({ prompts: [b, a], unreadable: [] });
   expect(await during.rotateKeys()).toEqual({ rotated: 0, skipped: 2 });
 });
 
@@ -97,7 +121,7 @@ test('during a rotation a name stays unique under both keys', async () => {
   expect(await during.save('a', 'new')).toBeNull();
   const replaced = await during.save('a', 'new', true);
   expect(await during.delete('gone')).toBe(true);
-  expect(await during.list()).toEqual([replaced]);
+  expect((await during.list()).prompts).toEqual([replaced]);
   expect(await during.rotateKeys()).toEqual({ rotated: 0, skipped: 1 });
 });
 
@@ -108,7 +132,7 @@ test('a rotation never undoes a change or a delete made at the same time', async
     during.rotateKeys(),
     ...names.map((name, i) => (i % 2 ? during.delete(name) : during.save(name, 'new', true))),
   ]);
-  const left = await after.list();
+  const { prompts: left } = await after.list();
   expect(left).toHaveLength(30);
   expect(left.every(({ content }) => content === 'new')).toBe(true);
 });
