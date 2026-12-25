@@ -65,6 +65,7 @@ test('exposes the memo, prompt and card tools', async () => {
   expect(tools.map((tool) => tool.name).sort()).toEqual([
     'card_delete',
     'card_due',
+    'card_grade',
     'card_read',
     'card_save',
     'memo_delete',
@@ -325,7 +326,7 @@ test('a read-only key sees and runs only the tools that change nothing', async (
   );
   expect(names).toContain('memo_read');
   expect(names).toContain('prompt_get');
-  expect(names.filter((name) => /save|update|delete|restore/.test(name))).toEqual([]);
+  expect(names.filter((name) => /save|update|delete|restore|grade|import/.test(name))).toEqual([]);
 
   expect((await reader.callTool({ name: 'memo_read', arguments: { id } })).isError).toBeFalsy();
   await expect(reader.callTool({ name: 'memo_delete', arguments: { id } })).rejects.toThrow(
@@ -501,6 +502,18 @@ test('saves, reads and deletes a review card, and never logs its text', async ()
     cards: [{ id, question: card.question, deck: card.deck, tags: [] }],
     total: 1,
   });
+  const graded = JSON.parse((await call('card_grade', { id, grade: 'again' })).text);
+  expect(graded).toEqual({
+    id,
+    nextReview: expect.stringMatching(/^\d{4}-\d\d-\d\d$/),
+    reviews: 1,
+    correct: 0,
+  });
+  expect(await call('card_grade', { id, grade: 'good' })).toMatchObject({
+    isError: true,
+    text: expect.stringContaining(graded.nextReview),
+  });
+  expect((await call('card_grade', { id, grade: 'easy' })).isError).toBe(true);
   expect((await call('card_save', { question: ' ', answer: 'a' })).isError).toBe(true);
   expect(await db.dump()).not.toContain('marker');
 

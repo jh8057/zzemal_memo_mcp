@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { CardRecord } from './backup-format.js';
 import { decryptAll } from './decrypt-all.js';
-import { newProgress, type Progress } from './card-schedule.js';
+import { type Grade, newProgress, type Progress, review, seoulDay } from './card-schedule.js';
 import type { MemoCipher } from './memo-cipher.js';
 import { normalize } from './normalize.js';
 import type { Redis } from './redis.js';
 
 const BATCH_SIZE = 100;
+/** Years of reviews. The oldest ones beyond this number are removed. */
+const MAX_REVIEWS = 100_000;
 
 /**
  * Adds a card, unless this id or question exists. Then it changes nothing and returns the id of the
@@ -56,6 +58,21 @@ if KEYS[4] then
 end
 return 1`;
 
+/**
+ * Stores the new progress of a card and logs the review, unless the card was reviewed, deleted or
+ * moved to another key since it was read.
+ * KEYS: card, due index, questions, deck set (if any), review log last.
+ * ARGV: expected progress, expected data, id, new due, new progress, maximum log length, grade, day.
+ */
+const GRADE_SCRIPT = `
+if redis.call('HGET', KEYS[1], 'progress') ~= ARGV[1] then return 0 end
+if redis.call('HGET', KEYS[1], 'data') ~= ARGV[2] then return 0 end
+redis.call('HSET', KEYS[1], 'progress', ARGV[5])
+redis.call('ZADD', KEYS[2], ARGV[4], ARGV[3])
+if #KEYS == 5 then redis.call('ZADD', KEYS[4], ARGV[4], ARGV[3]) end
+redis.call('XADD', KEYS[#KEYS], 'MAXLEN', '~', ARGV[6], '*', 'cardId', ARGV[3], 'grade', ARGV[7], 'day', ARGV[8])
+return 1`;
+
 export interface NewCard {
   question: string;
   answer: string;
@@ -79,6 +96,12 @@ export type SaveResult =
   /** `id` is the card that already has this question. */
   | { status: 'duplicate'; id: string };
 
+export type GradeResult =
+  | { status: 'graded'; progress: Progress }
+  | { status: 'not-found' }
+  /** Not to be reviewed before that time. Most likely someone else has just graded it. */
+  | { status: 'not-due'; due: string };
+
 export interface DueCards {
   /** The longest overdue first. */
   cards: Card[];
@@ -101,6 +124,7 @@ export interface CardStoreOptions {
  *                                        createdAt (ISO 8601), progress (JSON of Progress)
  *   {prefix}card:due               zset  member = id, score = time of the next review in ms
  *   {prefix}card:deck:{deck hash}  zset  same as card:due, for the cards of that deck
+ *   {prefix}card:reviews           stream  cardId, grade, day (in Seoul, like 2026-01-31)
  *   {prefix}card:questions         hash  field = question hash, value = id. Keeps questions unique
  */
 export class CardStore {
@@ -154,6 +178,37 @@ export class CardStore {
       due.unreadable.push(...unreadable);
     }
     return { ...due, cards: due.cards.slice(0, limit) };
+  }
+
+  /**
+   * Records a review and sets the time of the next one. Only a card that is due can be graded, and
+   * afterwards it is not due before tomorrow, so two AIs grading the same review count once.
+   */
+  async grade(id: string, grade: Grade): Promise<GradeResult> {
+    while (true) {
+      const record = await this.#readRecord(id);
+      if (record === null) return { status: 'not-found' };
+      const now = this.#now();
+      const { due } = record.progress;
+      if (Date.parse(due) > now.getTime()) return { status: 'not-due', due };
+
+      const progress = review(record.progress, grade, now);
+      const graded = await this.#redis.eval(GRADE_SCRIPT, {
+        keys: [...this.#keysOf(record), this.#reviewsKey],
+        arguments: [
+          JSON.stringify(record.progress),
+          record.data,
+          id,
+          String(Date.parse(progress.due)),
+          JSON.stringify(progress),
+          String(MAX_REVIEWS),
+          grade,
+          seoulDay(now),
+        ],
+      });
+      // 0 means the card changed since it was read here. Look again.
+      if (graded === 1) return { status: 'graded', progress };
+    }
   }
 
   /** Returns false when there was no such card. */
@@ -331,6 +386,10 @@ export class CardStore {
 
   get #dueKey(): string {
     return `${this.#prefix}card:due`;
+  }
+
+  get #reviewsKey(): string {
+    return `${this.#prefix}card:reviews`;
   }
 
   #cardKey(id: string): string {

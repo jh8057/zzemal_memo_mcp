@@ -28,7 +28,8 @@ function instructions(readOnly: boolean): string {
   const saving = readOnly
     ? '- You can only read here. Saving and changing are turned off for this connection.'
     : `- Save a memo when the user asks you to remember something. If a memo about the same thing exists, change it with memo_update instead of saving another one.
-- Never save passwords, API keys or other secrets.`;
+- Never save passwords, API keys or other secrets.
+- When the user wants to review or study, get questions with card_due. Ask one, wait for the answer, compare it with card_read, then record the result with card_grade.`;
   return `This is the user's personal notebook. All of their AI assistants share it.
 - When you need something the user decided earlier or their preferences, look here first with memo_search or memo_list.
 ${saving}

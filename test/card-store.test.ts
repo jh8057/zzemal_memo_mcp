@@ -187,3 +187,79 @@ test('damaged cards are reported and do not hide the others', async () => {
   const card = await save(before, 'fine');
   expect(await before.due(1)).toEqual({ cards: [card], total: 4, unreadable: damaged });
 });
+
+const reviewLog = async () =>
+  ((await db.redis.xRange(`${db.prefix}card:reviews`, '-', '+')) ?? []).map(({ message }) => ({ ...message }));
+
+test('grading moves the card to its next review and logs it', async () => {
+  const card = await save(before, 'question-marker', { deck: 'deck-marker' });
+  const result = await before.grade(card.id, 'good');
+  if (result.status !== 'graded') throw new Error('expected a grade');
+
+  expect(result.progress).toMatchObject({ due: '2026-01-02T15:00:00.000Z', reviews: 1, correct: 1 });
+  expect(await before.read(card.id)).toEqual({ ...card, progress: result.progress });
+  expect(await reviewLog()).toEqual([{ cardId: card.id, grade: 'good', day: '2026-01-01' }]);
+  expect(await db.dump()).not.toContain('marker');
+
+  time = Date.parse('2026-01-02T14:59:59.999Z');
+  expect(await due(before, 10)).toEqual([]);
+  expect(await before.grade(card.id, 'again')).toEqual({
+    status: 'not-due',
+    due: '2026-01-02T15:00:00.000Z',
+  });
+  time++;
+  expect(await due(before, 10)).toEqual(['question-marker']);
+  expect(await due(before, 10, 'deck-marker')).toEqual(['question-marker']);
+  expect(await before.grade(card.id, 'again')).toMatchObject({
+    status: 'graded',
+    progress: { due: '2026-01-03T15:00:00.000Z', reviews: 2, correct: 1 },
+  });
+  expect(await before.grade(randomUUID(), 'good')).toEqual({ status: 'not-found' });
+});
+
+test('several AIs grading one review at the same time count once', async () => {
+  const card = await save(before, 'question', { deck: 'a' });
+  const results = await Promise.all(
+    Array.from({ length: 20 }, (_, i) => before.grade(card.id, i % 2 ? 'good' : 'again')),
+  );
+  expect(results.filter(({ status }) => status === 'graded')).toHaveLength(1);
+  expect(results.filter(({ status }) => status === 'not-due')).toHaveLength(19);
+  expect((await before.read(card.id))!.progress.reviews).toBe(1);
+  expect(await reviewLog()).toHaveLength(1);
+});
+
+test('cards graded or deleted while keys rotate keep the result', async () => {
+  const cards = [];
+  for (let i = 0; i < 60; i++) cards.push(await save(before, `q ${i}`, { deck: 'a' }));
+  const [removed, ...rest] = cards;
+  const [, results] = await Promise.all([
+    during.rotateKeys(),
+    Promise.all(rest.map(({ id }) => during.grade(id, 'good'))),
+    during.delete(removed!.id),
+  ]);
+  expect(results.every(({ status }) => status === 'graded')).toBe(true);
+  await during.rotateKeys();
+
+  expect(await due(after, 100)).toEqual([]);
+  time += 2 * 24 * 60 * 60 * 1000;
+  expect(await due(after, 100, 'a')).toHaveLength(59);
+  expect((await after.read(rest[0]!.id))!.progress.reviews).toBe(1);
+  // 59 cards, the due index, one deck, the questions and the review log.
+  expect(await db.keys()).toHaveLength(63);
+});
+
+test('a backup keeps the progress', async () => {
+  const card = await save(before, 'question');
+  await before.grade(card.id, 'hard');
+  const graded = await before.read(card.id);
+  const lines = [];
+  for await (const record of before.exportRecords()) lines.push(record);
+  await db.redis.del(await db.keys());
+
+  await before.importRecords(lines);
+  expect(await before.read(card.id)).toEqual(graded);
+  expect(await due(before, 10)).toEqual([]);
+  time += 24 * 60 * 60 * 1000;
+  // Still accepted by the script that compares the stored progress.
+  expect(await before.grade(card.id, 'good')).toMatchObject({ status: 'graded' });
+});

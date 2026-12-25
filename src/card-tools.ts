@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { GRADES, seoulDay } from './card-schedule.js';
 import type { CardStore } from './card-store.js';
 import {
   failure,
@@ -57,7 +58,7 @@ export function registerCardTools(
     'card_due',
     {
       title: 'Cards to review',
-      description: `Get the review cards that are due now, the longest overdue first. Use it when the user wants to review or study. It leaves out the model answers: ask one question at a time, let the user answer, and only then call card_read for the model answer to grade against. total counts every card that is due. ${UNREADABLE}`,
+      description: `Get the review cards that are due now, the longest overdue first. Use it when the user wants to review or study. It leaves out the model answers: ask one question at a time, let the user answer, and only then call card_read for the model answer to grade against. Record the result with card_grade. total counts every card that is due. ${UNREADABLE}`,
       inputSchema: z.object({
         deck: deckName.optional().describe('Only cards of exactly this deck (case-sensitive)'),
         limit: z.number().int().min(1).max(50).default(5).describe('Maximum number of cards'),
@@ -98,6 +99,36 @@ export function registerCardTools(
         return json({ id, createdAt });
       });
     },
+  );
+
+  server.registerTool(
+    'card_grade',
+    {
+      title: 'Grade review',
+      description:
+        'Record how well the user answered a review card that was due, and schedule its next review. Compare their answer with the model answer from card_read first. Each review counts once: when the card is not due, for example because another AI already graded it, nothing changes.',
+      inputSchema: z.object({
+        id: cardId,
+        grade: z
+          .enum(GRADES)
+          .describe(
+            'good (잘함): knew it. hard (애매): unsure or incomplete. again (모름): did not know it, comes back tomorrow',
+          ),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    },
+    ({ id, grade }) =>
+      logged({ action: 'card_grade', cardId: id }, async () => {
+        const result = await cards.grade(id, grade);
+        if (result.status === 'not-found') return notFound(id);
+        if (result.status === 'not-due') {
+          return failure(
+            `Card ${id} is not due before ${seoulDay(new Date(result.due))}, so nothing was changed. It may have been graded already.`,
+          );
+        }
+        const { due, reviews, correct } = result.progress;
+        return json({ id, nextReview: seoulDay(new Date(due)), reviews, correct });
+      }),
   );
 
   server.registerTool(
