@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { CardRecord } from './backup-format.js';
+import { decryptAll } from './decrypt-all.js';
 import { newProgress, type Progress } from './card-schedule.js';
 import type { MemoCipher } from './memo-cipher.js';
 import { normalize } from './normalize.js';
@@ -78,6 +79,15 @@ export type SaveResult =
   /** `id` is the card that already has this question. */
   | { status: 'duplicate'; id: string };
 
+export interface DueCards {
+  /** The longest overdue first. */
+  cards: Card[];
+  /** All cards that are due, not only the returned ones. */
+  total: number;
+  /** Ids of due cards that could not be decrypted. */
+  unreadable: string[];
+}
+
 export interface CardStoreOptions {
   /** Prepended to every Redis key. Tests use it to stay out of real data. */
   prefix?: string;
@@ -129,6 +139,21 @@ export class CardStore {
   async read(id: string): Promise<Card | null> {
     const record = await this.#readRecord(id);
     return record && this.#decrypt(record);
+  }
+
+  /** Cards to review now. With a deck, only those of exactly that deck. */
+  async due(limit: number, deck?: string): Promise<DueCards> {
+    const now = this.#now().getTime();
+    const ids = await this.#ids(deck, now);
+    const due: DueCards = { cards: [], total: ids.length, unreadable: [] };
+    // Goes on past damaged cards, or a few of them could hide all the others.
+    for (let start = 0; start < ids.length && due.cards.length < limit; start += limit) {
+      const { found, unreadable } = await this.#readAll(ids.slice(start, start + limit));
+      // A card can have been reviewed since the ids were read.
+      due.cards.push(...found.filter(({ progress }) => Date.parse(progress.due) <= now));
+      due.unreadable.push(...unreadable);
+    }
+    return { ...due, cards: due.cards.slice(0, limit) };
   }
 
   /** Returns false when there was no such card. */
@@ -186,6 +211,29 @@ export class CardStore {
       else skipped++;
     }
     return { rotated, skipped };
+  }
+
+  /** Every card, or those of a deck, that is due by the given time in ms. The first due comes first. */
+  async #ids(deck?: string, dueBy: number | '+inf' = '+inf'): Promise<string[]> {
+    const range = ['-inf', dueBy, { BY: 'SCORE' }] as const;
+    if (deck === undefined) return this.#redis.zRange(this.#dueKey, ...range);
+
+    const keys = this.#cipher.deckHashes(normalize(deck)).map((hash) => this.#deckKey(hash));
+    // Upstash bills MULTI and EXEC as well.
+    if (keys.length === 1) return this.#redis.zRange(keys[0]!, ...range);
+    // One transaction, so a card moving between the sets of two keys is seen exactly once.
+    const transaction = this.#redis.multi();
+    for (const key of keys) transaction.zRangeWithScores(key, ...range);
+    const sets = (await transaction.exec()) as unknown as { value: string; score: number }[][];
+    return sets
+      .flat()
+      .sort((a, b) => a.score - b.score)
+      .map(({ value }) => value);
+  }
+
+  async #readAll(ids: string[]) {
+    const records = await Promise.all(ids.map((id) => this.#readRecord(id)));
+    return decryptAll(records, (record) => this.#decrypt(record));
   }
 
   /** Returns null when the card was added, or else the id of the card that is in the way. */

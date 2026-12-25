@@ -64,6 +64,7 @@ test('exposes the memo, prompt and card tools', async () => {
   const { tools } = await client.listTools();
   expect(tools.map((tool) => tool.name).sort()).toEqual([
     'card_delete',
+    'card_due',
     'card_read',
     'card_save',
     'memo_delete',
@@ -494,6 +495,11 @@ test('saves, reads and deletes a review card, and never logs its text', async ()
     due: createdAt,
     reviews: 0,
     correct: 0,
+  });
+  // Without the answer, so that the AI cannot give it away.
+  expect(JSON.parse((await call('card_due', { deck: 'deck-marker' })).text)).toEqual({
+    cards: [{ id, question: card.question, deck: card.deck, tags: [] }],
+    total: 1,
   });
   expect((await call('card_save', { question: ' ', answer: 'a' })).isError).toBe(true);
   expect(await db.dump()).not.toContain('marker');

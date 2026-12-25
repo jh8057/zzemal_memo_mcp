@@ -147,3 +147,43 @@ test('a card deleted while keys rotate leaves nothing behind', async () => {
   expect(deleted.every(Boolean)).toBe(true);
   expect(await db.keys()).toEqual([]);
 });
+
+const due = async (store: CardStore, limit: number, deck?: string) =>
+  (await store.due(limit, deck)).cards.map(({ question }) => question);
+
+test('gives the cards that are due, the longest overdue first', async () => {
+  await save(before, 'first', { deck: 'a' });
+  await save(during, 'second');
+  await save(before, 'third', { deck: 'b' });
+  await save(during, 'fourth', { deck: 'a' });
+
+  expect(await due(during, 10)).toEqual(['first', 'second', 'third', 'fourth']);
+  expect(await due(during, 10, ' a ')).toEqual(['first', 'fourth']);
+  expect(await due(during, 10, 'A')).toEqual([]);
+  expect(await during.due(2)).toMatchObject({
+    cards: [{ question: 'first' }, { question: 'second' }],
+    total: 4,
+  });
+
+  await during.rotateKeys();
+  expect(await due(after, 10, 'a')).toEqual(['first', 'fourth']);
+});
+
+test('a card is due from its exact time on', async () => {
+  const { progress } = await save(before, 'question');
+  time = Date.parse(progress.due) - 1;
+  expect(await due(before, 10)).toEqual([]);
+  time++;
+  expect(await due(before, 10)).toEqual(['question']);
+});
+
+test('damaged cards are reported and do not hide the others', async () => {
+  const damaged = [];
+  for (let i = 0; i < 3; i++) {
+    const { id } = await save(before, `damaged ${i}`);
+    await db.redis.hSet(`${db.prefix}card:${id}`, 'data', 'damaged');
+    damaged.push(id);
+  }
+  const card = await save(before, 'fine');
+  expect(await before.due(1)).toEqual({ cards: [card], total: 4, unreadable: damaged });
+});

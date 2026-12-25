@@ -1,12 +1,21 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { CardStore } from './card-store.js';
-import { failure, json, type Logged, longText, MAX_TAGS, shortText } from './tool-kit.js';
+import {
+  failure,
+  json,
+  type Logged,
+  longText,
+  MAX_TAGS,
+  reportUnreadable,
+  shortText,
+  UNREADABLE,
+} from './tool-kit.js';
 import type { UsageEntry } from './usage-log.js';
 
 const MAX_TEXT_LENGTH = 20_000;
 
-const cardId = z.uuid().describe('Card id returned by card_save');
+const cardId = z.uuid().describe('Card id returned by card_due or card_save');
 const deckName = shortText('deck');
 
 const newCard = z.object({
@@ -41,6 +50,28 @@ export function registerCardTools(
         const { progress, ...rest } = card;
         const { due, reviews, correct } = progress;
         return json({ ...rest, due, reviews, correct });
+      }),
+  );
+
+  server.registerTool(
+    'card_due',
+    {
+      title: 'Cards to review',
+      description: `Get the review cards that are due now, the longest overdue first. Use it when the user wants to review or study. It leaves out the model answers: ask one question at a time, let the user answer, and only then call card_read for the model answer to grade against. total counts every card that is due. ${UNREADABLE}`,
+      inputSchema: z.object({
+        deck: deckName.optional().describe('Only cards of exactly this deck (case-sensitive)'),
+        limit: z.number().int().min(1).max(50).default(5).describe('Maximum number of cards'),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    ({ deck, limit }) =>
+      logged({ action: 'card_due' }, async () => {
+        const due = await cards.due(limit, deck);
+        return json({
+          cards: due.cards.map(({ id, question, deck, tags }) => ({ id, question, deck, tags })),
+          total: due.total,
+          ...reportUnreadable(due.unreadable),
+        });
       }),
   );
 
