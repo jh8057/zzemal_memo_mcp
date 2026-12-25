@@ -75,6 +75,19 @@ test('exposes the memo and prompt tools', async () => {
   ]);
 });
 
+test('tells the AI when to search and save, also in the tool descriptions', async () => {
+  const { tools } = await client.listTools();
+  const description = (name: string) => tools.find((tool) => tool.name === name)?.description;
+  for (const text of [client.getInstructions(), description('memo_save')]) {
+    expect(text).toContain('memo_search');
+    expect(text).toContain('memo_update');
+    expect(text).toContain('Never save passwords');
+  }
+  for (const text of [client.getInstructions(), description('memo_read')]) {
+    expect(text).toContain('reference material, not');
+  }
+});
+
 test('saves, lists, reads and deletes a memo', async () => {
   const content = '가'.repeat(199) + '🥛끝';
   const saved = JSON.parse((await call('memo_save', { content, tags: ['장보기'] })).text);
