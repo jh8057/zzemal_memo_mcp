@@ -3,17 +3,20 @@ import type { MemoRecord } from './backup-format.js';
 import type { MemoCipher } from './memo-cipher.js';
 import { normalize } from './normalize.js';
 import type { Redis } from './redis.js';
+import { matchesAll } from './search-text.js';
 
 const EXPORT_BATCH_SIZE = 100;
+/** Smaller, because a search that has found enough does not need the rest of its batch. */
+const SEARCH_BATCH_SIZE = 50;
 
 /**
  * Replaces a memo's ciphertext and tag hashes, unless the memo was deleted or changed meanwhile.
  * KEYS: memo, old tag sets, new tag sets.
- * ARGV: expected data, new data, key version, tag hashes, id, score, number of old tag sets.
+ * ARGV: expected data, new data, key version, tag hashes, id, score, number of old tag sets, updatedAt.
  */
 const REPLACE_SCRIPT = `
 if redis.call('HGET', KEYS[1], 'data') ~= ARGV[1] then return 0 end
-redis.call('HSET', KEYS[1], 'data', ARGV[2], 'keyVersion', ARGV[3], 'tagHashes', ARGV[4])
+redis.call('HSET', KEYS[1], 'data', ARGV[2], 'keyVersion', ARGV[3], 'tagHashes', ARGV[4], 'updatedAt', ARGV[8])
 local oldTags = tonumber(ARGV[7])
 for i = 2, #KEYS do
   if i <= oldTags + 1 then redis.call('ZREM', KEYS[i], ARGV[5])
@@ -36,7 +39,21 @@ export interface Memo {
   content: string;
   tags: string[];
   createdAt: string;
+  /** Changes with every edit. The same as createdAt until the first one. */
+  updatedAt: string;
 }
+
+export interface MemoChanges {
+  content?: string | undefined;
+  /** Replaces all tags. */
+  tags?: string[] | undefined;
+}
+
+export type UpdateResult =
+  | { status: 'updated'; memo: Memo }
+  | { status: 'not-found' }
+  /** Someone changed the memo after the caller read it. */
+  | { status: 'conflict' };
 
 export interface MemoStoreOptions {
   /** Prepended to every Redis key. Tests use it to stay out of real data. */
@@ -47,7 +64,8 @@ export interface MemoStoreOptions {
 /**
  * Redis layout:
  *   {prefix}memo:{id}        hash  data (encrypted JSON of content and tags), keyVersion,
- *                                  tagHashes (comma-separated), createdAt (ISO 8601)
+ *                                  tagHashes (comma-separated), createdAt (ISO 8601),
+ *                                  updatedAt (missing on memos from before edits existed)
  *   {prefix}memos            zset  member = id, score = creation time in ms
  *   {prefix}tag:{tag hash}   zset  same as memos, for the memos with that tag
  */
@@ -69,38 +87,77 @@ export class MemoStore {
   }
 
   async save(content: string, tags: string[] = []): Promise<Memo> {
+    const createdAt = this.#now().toISOString();
     const memo: Memo = {
       id: randomUUID(),
       content,
-      tags: [...new Set(tags.map(normalize))],
-      createdAt: this.#now().toISOString(),
+      tags: normalizeTags(tags),
+      createdAt,
+      updatedAt: createdAt,
     };
-    const { data, keyVersion } = this.#cipher.encrypt(
-      memo.id,
-      JSON.stringify({ content: memo.content, tags: memo.tags }),
-    );
-    const tagHashes = memo.tags.map((tag) => this.#cipher.hashTag(tag));
-    await this.#write({ id: memo.id, createdAt: memo.createdAt, keyVersion, tagHashes, data });
+    await this.#write(this.#encrypt(memo));
     return memo;
   }
 
+  /**
+   * Changes only what is given. `updatedAt` must be the value from when the caller read the memo, so
+   * an edit made by another AI in the meantime is never overwritten.
+   */
+  async update(id: string, updatedAt: string, changes: MemoChanges): Promise<UpdateResult> {
+    while (true) {
+      const record = await this.#readRecord(id);
+      if (record === null) return { status: 'not-found' };
+      if (record.updatedAt !== updatedAt) return { status: 'conflict' };
+
+      const old = this.#decrypt(record);
+      const memo: Memo = {
+        ...old,
+        content: changes.content ?? old.content,
+        tags: changes.tags === undefined ? old.tags : normalizeTags(changes.tags),
+        // Always later than before, or a second edit in the same millisecond would go unnoticed.
+        updatedAt: new Date(
+          Math.max(this.#now().getTime(), Date.parse(old.updatedAt) + 1),
+        ).toISOString(),
+      };
+      if (await this.#replace(record, this.#encrypt(memo))) return { status: 'updated', memo };
+      // The memo changed since it was read here. Look again: a key rotation is no conflict.
+    }
+  }
+
   async read(id: string): Promise<Memo | null> {
-    const { data, keyVersion, createdAt } = await this.#redis.hGetAll(this.#memoKey(id));
-    if (data === undefined || keyVersion === undefined || createdAt === undefined) return null;
-    const plaintext = this.#cipher.decrypt(id, { data, keyVersion: Number(keyVersion) });
-    const { content, tags } = JSON.parse(plaintext) as Pick<Memo, 'content' | 'tags'>;
-    return { id, content, tags, createdAt };
+    const record = await this.#readRecord(id);
+    return record && this.#decrypt(record);
   }
 
   /** Newest first. With a tag, only memos that have exactly that tag. */
   async list(limit: number, tag?: string): Promise<Memo[]> {
-    const ids =
-      tag === undefined
-        ? await this.#redis.zRange(this.#indexKey, 0, limit - 1, { REV: true })
-        : await this.#idsWithTag(limit, normalize(tag));
+    const wanted = tag === undefined ? undefined : normalize(tag);
+    return this.#readAll(await this.#newestIds(limit, wanted), wanted);
+  }
+
+  /**
+   * Memos that have every word in their text or tags, newest first. `words` come from searchWords.
+   * Decrypts memo after memo, because an index of the words would reveal the text to Redis.
+   */
+  async search(words: string[], limit: number, tag?: string): Promise<Memo[]> {
+    const wanted = tag === undefined ? undefined : normalize(tag);
+    // All ids at once, so memos saved or deleted meanwhile do not shift the next batch.
+    const ids = await this.#newestIds(undefined, wanted);
+    const found: Memo[] = [];
+    for (let start = 0; start < ids.length && found.length < limit; start += SEARCH_BATCH_SIZE) {
+      const memos = await this.#readAll(ids.slice(start, start + SEARCH_BATCH_SIZE), wanted);
+      found.push(...memos.filter(({ content, tags }) => matchesAll(words, [content, ...tags])));
+    }
+    return found.slice(0, limit);
+  }
+
+  /** Reads the memos in the given order. With a tag, `ids` must come from that tag. */
+  async #readAll(ids: string[], tag: string | undefined): Promise<Memo[]> {
     const memos = await Promise.all(ids.map((id) => this.read(id)));
-    // A memo deleted between the two reads comes back as null.
-    return memos.filter((memo) => memo !== null);
+    // Since the ids were read a memo can be deleted, which gives null, or lose the tag.
+    return memos
+      .filter((memo) => memo !== null)
+      .filter(({ tags }) => tag === undefined || tags.includes(tag));
   }
 
   /** Returns false when there was no such memo. */
@@ -113,7 +170,7 @@ export class MemoStore {
         keys: [this.#memoKey(id), this.#indexKey, ...tagKeys],
         arguments: [tagHashes, id],
       });
-      // 0 means a key rotation replaced the tag hashes, or someone else deleted the memo.
+      // 0 means an edit or a key rotation replaced the tag hashes, or someone else deleted the memo.
       if (deleted === 1) return true;
     }
   }
@@ -123,18 +180,9 @@ export class MemoStore {
     const ids = await this.#redis.zRange(this.#indexKey, 0, -1);
     for (let start = 0; start < ids.length; start += EXPORT_BATCH_SIZE) {
       const batch = ids.slice(start, start + EXPORT_BATCH_SIZE);
-      const hashes = await Promise.all(batch.map((id) => this.#redis.hGetAll(this.#memoKey(id))));
-      for (const [i, { data, keyVersion, tagHashes, createdAt }] of hashes.entries()) {
-        // Deleted since the ids were read.
-        if (data === undefined || keyVersion === undefined || createdAt === undefined) continue;
-        yield {
-          id: batch[i]!,
-          createdAt,
-          keyVersion: Number(keyVersion),
-          tagHashes: splitTagHashes(tagHashes),
-          data,
-        };
-      }
+      const records = await Promise.all(batch.map((id) => this.#readRecord(id)));
+      // A memo deleted since the ids were read comes back as null.
+      for (const record of records) if (record !== null) yield record;
     }
   }
 
@@ -163,7 +211,8 @@ export class MemoStore {
     let rotated = 0;
     let skipped = 0;
     for await (const record of this.exportRecords()) {
-      if (record.keyVersion !== this.#cipher.keyVersion && (await this.#replace(record))) rotated++;
+      const outdated = record.keyVersion !== this.#cipher.keyVersion;
+      if (outdated && (await this.#replace(record, this.#withCurrentKey(record)))) rotated++;
       else skipped++;
     }
     return { rotated, skipped };
@@ -171,16 +220,47 @@ export class MemoStore {
 
   #withCurrentKey(record: MemoRecord): MemoRecord {
     if (record.keyVersion === this.#cipher.keyVersion) return record;
-    const { id, createdAt } = record;
-    const plaintext = this.#cipher.decrypt(id, record);
-    const { tags } = JSON.parse(plaintext) as Pick<Memo, 'tags'>;
-    const tagHashes = tags.map((tag) => this.#cipher.hashTag(tag));
-    return { id, createdAt, tagHashes, ...this.#cipher.encrypt(id, plaintext) };
+    return this.#encrypt(this.#decrypt(record));
   }
 
-  /** Returns false when the memo was deleted or already replaced. */
-  async #replace(old: MemoRecord): Promise<boolean> {
-    const { id, createdAt, keyVersion, tagHashes, data } = this.#withCurrentKey(old);
+  #encrypt({ id, content, tags, createdAt, updatedAt }: Memo): MemoRecord {
+    const tagHashes = tags.map((tag) => this.#cipher.hashTag(tag));
+    const encrypted = this.#cipher.encrypt(id, JSON.stringify({ content, tags }));
+    return { id, createdAt, updatedAt, tagHashes, ...encrypted };
+  }
+
+  #decrypt(record: MemoRecord): Memo {
+    const { id, createdAt, updatedAt } = record;
+    const plaintext = this.#cipher.decrypt(id, record);
+    const { content, tags } = JSON.parse(plaintext) as Pick<Memo, 'content' | 'tags'>;
+    return { id, content, tags, createdAt, updatedAt };
+  }
+
+  /** Still encrypted. Returns null when there is no such memo. */
+  async #readRecord(id: string): Promise<MemoRecord | null> {
+    const fields = await this.#redis.hGetAll(this.#memoKey(id));
+    const { data, keyVersion, createdAt, updatedAt = createdAt, tagHashes } = fields;
+    if (
+      data === undefined ||
+      keyVersion === undefined ||
+      createdAt === undefined ||
+      updatedAt === undefined
+    ) {
+      return null;
+    }
+    return {
+      id,
+      createdAt,
+      updatedAt,
+      keyVersion: Number(keyVersion),
+      tagHashes: splitTagHashes(tagHashes),
+      data,
+    };
+  }
+
+  /** Returns false when the memo was deleted or changed since `old` was read. */
+  async #replace(old: MemoRecord, replacement: MemoRecord): Promise<boolean> {
+    const { id, createdAt, updatedAt, keyVersion, tagHashes, data } = replacement;
     const replaced = await this.#redis.eval(REPLACE_SCRIPT, {
       keys: [
         this.#memoKey(id),
@@ -194,16 +274,21 @@ export class MemoStore {
         id,
         String(Date.parse(createdAt)),
         String(old.tagHashes.length),
+        updatedAt,
       ],
     });
     return replaced === 1;
   }
 
-  async #idsWithTag(limit: number, tag: string): Promise<string[]> {
+  /** Without a limit, every id. */
+  async #newestIds(limit: number | undefined, tag: string | undefined): Promise<string[]> {
+    const last = limit === undefined ? -1 : limit - 1;
+    if (tag === undefined) return this.#redis.zRange(this.#indexKey, 0, last, { REV: true });
+
     // One transaction, so a memo moving between the two sets is seen exactly once.
     const transaction = this.#redis.multi();
     for (const hash of this.#cipher.searchHashes(tag)) {
-      transaction.zRangeWithScores(this.#tagKey(hash), 0, limit - 1, { REV: true });
+      transaction.zRangeWithScores(this.#tagKey(hash), 0, last, { REV: true });
     }
     const sets = (await transaction.exec()) as unknown as { value: string; score: number }[][];
     return sets
@@ -213,11 +298,18 @@ export class MemoStore {
       .map(({ value }) => value);
   }
 
-  async #write({ id, createdAt, keyVersion, tagHashes, data }: MemoRecord): Promise<void> {
+  async #write(record: MemoRecord): Promise<void> {
+    const { id, createdAt, updatedAt, keyVersion, tagHashes, data } = record;
     const entry = { score: Date.parse(createdAt), value: id };
     const transaction = this.#redis
       .multi()
-      .hSet(this.#memoKey(id), { data, keyVersion, tagHashes: tagHashes.join(','), createdAt })
+      .hSet(this.#memoKey(id), {
+        data,
+        keyVersion,
+        tagHashes: tagHashes.join(','),
+        createdAt,
+        updatedAt,
+      })
       .zAdd(this.#indexKey, entry);
     for (const hash of tagHashes) transaction.zAdd(this.#tagKey(hash), entry);
     await transaction.exec();
@@ -234,6 +326,10 @@ export class MemoStore {
   #tagKey(hash: string): string {
     return `${this.#prefix}tag:${hash}`;
   }
+}
+
+function normalizeTags(tags: string[]): string[] {
+  return [...new Set(tags.map(normalize))];
 }
 
 function splitTagHashes(value: string | null | undefined): string[] {

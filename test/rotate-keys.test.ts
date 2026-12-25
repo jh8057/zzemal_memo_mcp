@@ -58,6 +58,7 @@ test('the server finds, saves and deletes memos of both keys during a rotation',
   expect(await during.list(10)).toEqual([new2, old2, new1, old1]);
   expect(await during.list(10, 'work')).toEqual([new2, old2, new1, old1]);
   expect(await during.list(2, 'work')).toEqual([new2, old2]);
+  expect(await during.search(['old'], 10, 'work')).toEqual([old2, old1]);
   expect(await during.delete(old2.id)).toBe(true);
   expect(await during.rotateKeys()).toEqual({ rotated: 1, skipped: 2 });
   expect(await after.list(10, 'work')).toEqual([new2, new1, old1]);
@@ -105,4 +106,36 @@ test('restores a backup made with the previous key under the current key', async
   await expect(after.importRecords(backup)).rejects.toThrow('needs encryption key version 1');
   expect(await during.importRecords(backup)).toEqual({ restored: 1, skipped: 0 });
   expect(await after.list(10, 'work')).toEqual([memo]);
+});
+
+test('memos updated while keys rotate keep the edit and end up under the new key', async () => {
+  const memos = [];
+  for (let i = 0; i < 60; i++) memos.push(await before.save(`memo ${i}`, ['old']));
+
+  const [, results] = await Promise.all([
+    during.rotateKeys(),
+    Promise.all(
+      memos.map(({ id, updatedAt }) =>
+        during.update(id, updatedAt, { content: `edited ${id}`, tags: ['new'] }),
+      ),
+    ),
+  ]);
+  expect(results.every(({ status }) => status === 'updated')).toBe(true);
+  await during.rotateKeys();
+
+  const found = await after.list(100, 'new');
+  expect(found).toHaveLength(60);
+  expect(found.every(({ id, content }) => content === `edited ${id}`)).toBe(true);
+  expect(await after.list(100, 'old')).toEqual([]);
+  // 60 memos, the index and one tag set.
+  expect(await db.keys()).toHaveLength(62);
+});
+
+test('key rotation keeps the time of the last edit', async () => {
+  const { id, updatedAt } = await before.save('memo');
+  await before.update(id, updatedAt, { content: 'edited' });
+  const edited = await before.read(id);
+
+  await during.rotateKeys();
+  expect(await after.read(id)).toEqual(edited);
 });

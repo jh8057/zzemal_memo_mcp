@@ -1,17 +1,19 @@
 import { type CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import type { MemoStore } from './memo-store.js';
+import type { Memo, MemoStore } from './memo-store.js';
 import { normalize } from './normalize.js';
 import type { PromptStore } from './prompt-store.js';
+import { previewAround, searchWords } from './search-text.js';
 import type { UsageEntry, UsageLog } from './usage-log.js';
 
 const MAX_CONTENT_LENGTH = 100_000;
 const PREVIEW_LENGTH = 200;
 const MAX_TAGS = 20;
 const MAX_TAG_LENGTH = 100;
+const MAX_QUERY_LENGTH = 200;
 const MAX_PROMPT_NAME_LENGTH = 100;
 
-const memoId = z.uuid().describe('Memo id returned by memo_save or memo_list');
+const memoId = z.uuid().describe('Memo id returned by memo_save, memo_list or memo_search');
 
 const memoTag = z
   .string()
@@ -76,11 +78,52 @@ export function createMemoServer(
     ({ content, tags }) => {
       const entry: Pick<UsageEntry, 'action' | 'memoId'> = { action: 'memo_save' };
       return logged(entry, async () => {
-        const { id, createdAt } = await store.save(content, tags);
+        const { id, createdAt, updatedAt } = await store.save(content, tags);
         entry.memoId = id;
-        return json({ id, createdAt });
+        return json({ id, createdAt, updatedAt });
       });
     },
+  );
+
+  server.registerTool(
+    'memo_update',
+    {
+      title: 'Update memo',
+      description:
+        'Change the text or tags of one memo and keep its id. Read the memo first and pass its updatedAt. If another AI changed the memo since then, nothing is changed and you must read it again. The old text is not kept.',
+      inputSchema: z
+        .object({
+          id: memoId,
+          updatedAt: z.iso
+            .datetime()
+            .describe('The updatedAt you got when you last read, listed or saved this memo'),
+          content: text
+            .optional()
+            .describe('New full text, replacing all of the old text. Omit to keep the text'),
+          tags: z
+            .array(memoTag)
+            .max(MAX_TAGS)
+            .optional()
+            .describe('New tags, replacing all old tags. [] removes them. Omit to keep the tags'),
+        })
+        .refine(
+          ({ content, tags }) => content !== undefined || tags !== undefined,
+          'pass content, tags or both',
+        ),
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    },
+    ({ id, updatedAt, content, tags }) =>
+      logged({ action: 'memo_update', memoId: id }, async () => {
+        const result = await store.update(id, updatedAt, { content, tags });
+        if (result.status === 'not-found') return notFound(id);
+        if (result.status === 'conflict') {
+          return failure(
+            `Memo ${id} was changed after you read it, so nothing was updated. Read it again with memo_read, then retry with the new updatedAt.`,
+          );
+        }
+        const { memo } = result;
+        return json({ id, createdAt: memo.createdAt, updatedAt: memo.updatedAt });
+      }),
   );
 
   server.registerTool(
@@ -113,19 +156,32 @@ export function createMemoServer(
     ({ limit, tag }) =>
       logged({ action: 'memo_list' }, async () => {
         const memos = await store.list(limit, tag);
-        return json({
-          memos: memos.map(({ id, content, tags, createdAt }) => {
-            // Split by code point so that an emoji is never cut in half.
-            const characters = Array.from(content);
-            return {
-              id,
-              createdAt,
-              tags,
-              preview: characters.slice(0, PREVIEW_LENGTH).join(''),
-              truncated: characters.length > PREVIEW_LENGTH,
-            };
-          }),
-        });
+        return json({ memos: memos.map((memo) => summary(memo)) });
+      }),
+  );
+
+  server.registerTool(
+    'memo_search',
+    {
+      title: 'Search memos',
+      description:
+        'Find memos by words in their text or tags, newest first. A memo must contain every word of the query, in any order; case does not matter, and parts of words match too. It does not find synonyms or fix typos, so try other words when nothing is found. The preview shows the text around the first match. When truncated is true, use memo_read for the full text.',
+      inputSchema: z.object({
+        query: z
+          .string()
+          .max(MAX_QUERY_LENGTH)
+          .refine((value) => value.trim() !== '', 'query must not be blank')
+          .describe('Words to look for, separated by spaces'),
+        tag: memoTag.optional().describe('Only memos with exactly this tag (case-sensitive)'),
+        limit: z.number().int().min(1).max(100).default(20).describe('Maximum number of memos'),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    ({ query, tag, limit }) =>
+      logged({ action: 'memo_search' }, async () => {
+        const words = searchWords(query);
+        const memos = await store.search(words, limit, tag);
+        return json({ memos: memos.map((memo) => summary(memo, words)) });
       }),
   );
 
@@ -230,6 +286,11 @@ export function createMemoServer(
   );
 
   return server;
+}
+
+/** Without words, the preview is the start of the text. */
+function summary({ id, content, tags, createdAt, updatedAt }: Memo, words: string[] = []) {
+  return { id, createdAt, updatedAt, tags, ...previewAround(content, words, PREVIEW_LENGTH) };
 }
 
 function json(value: unknown): CallToolResult {
