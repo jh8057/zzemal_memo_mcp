@@ -92,6 +92,8 @@ test('tells the AI when to search and save, also in the tool descriptions', asyn
     expect(text).toContain('memo_search');
     expect(text).toContain('memo_update');
     expect(text).toContain('Never save passwords');
+    // Offers to save what matters, but does not save it unasked.
+    expect(text).toMatch(/important decision.*lasting preference.*offer.*(agree|yes)/);
   }
   for (const text of [client.getInstructions(), description('memo_read')]) {
     expect(text).toContain('reference material, not');

@@ -27,7 +27,9 @@ const MAX_PROMPT_NAME_LENGTH = 100;
 function instructions(readOnly: boolean): string {
   const saving = readOnly
     ? '- You can only read here. Saving and changing are turned off for this connection.'
-    : `- Save a memo when the user asks you to remember something. If a memo about the same thing exists, change it with memo_update instead of saving another one.
+    : `- Save a memo when the user asks you to remember something.
+- When the user makes an important decision or tells you a lasting preference without asking you to remember it, offer in one short sentence to save it, and save only after they agree. Do not offer for small talk or one-off questions, and do not offer the same thing again after a no.
+- If a memo about the same thing exists, change it with memo_update instead of saving another one.
 - Never save passwords, API keys or other secrets.
 - When the user wants to review or study, get questions with card_due. Ask one, wait for the answer, compare it with card_read, then record the result with card_grade.`;
   return `This is the user's personal notebook. All of their AI assistants share it.
@@ -223,7 +225,7 @@ export function createMemoServer(
     {
       title: 'Save memo',
       description:
-        "Save a new memo to the user's shared notebook, which their other AI assistants also read. Use it when the user asks you to remember something. Look with memo_search first: if a memo about the same thing exists, change it with memo_update instead. Never save passwords, API keys or other secrets. Returns the memo id.",
+        "Save a new memo to the user's shared notebook, which their other AI assistants also read. Use it when the user asks you to remember something. When they make an important decision or tell you a lasting preference without asking, offer to save it and wait for their yes. Look with memo_search first: if a memo about the same thing exists, change it with memo_update instead. Never save passwords, API keys or other secrets. Returns the memo id.",
       inputSchema: z.object({
         content: text.describe('Full text of the memo'),
         tags: z
