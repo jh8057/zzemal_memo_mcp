@@ -117,6 +117,8 @@ export function createOAuthHttp(
         sendPage(res, 429, approvalForm(app.name, redirectUri, '요청이 너무 많습니다. 1분 뒤 다시 시도하세요.'));
       } else if (access.status === 'unknown-key') {
         sendPage(res, 403, approvalForm(app.name, redirectUri, 'API 키가 맞지 않습니다.'));
+      } else if (access.permission === 'backup') {
+        sendPage(res, 403, approvalForm(app.name, redirectUri, '백업용 키로는 연결할 수 없습니다.'));
       } else {
         const apiKeyHash = hashApiKey(apiKey);
         redirect({
@@ -259,7 +261,7 @@ function sendJson(res: ServerResponse, status: number, value: unknown): void {
 /** Only fixed text and addresses that match APPS go into the page, so nothing needs escaping. */
 function approvalForm(app: string, redirectUri: string, problem?: string): string {
   return `<h1>${app}에 메모장을 연결할까요?</h1>
-<p>${app}가 모든 메모와 프롬프트를 읽고, 저장하고, 지울 수 있게 됩니다. 허용하면 <strong>${new URL(redirectUri).hostname}</strong>으로 돌아갑니다.</p>
+<p>${app}가 모든 메모와 프롬프트를 읽고, 저장하고, 지울 수 있게 됩니다. 읽기 전용 키를 넣으면 읽기만 할 수 있습니다. 허용하면 <strong>${new URL(redirectUri).hostname}</strong>으로 돌아갑니다.</p>
 <p>내가 방금 ${app}에서 연결을 시작한 것이 아니라면 이 창을 닫으세요.</p>
 <form method="post">
 <label for="api_key">API 키</label>

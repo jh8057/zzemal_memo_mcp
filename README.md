@@ -106,6 +106,7 @@ Claude 앱과 ChatGPT는 [배포](#배포)한 서버에만 연결할 수 있습�
 
 - 앱에는 API 키가 아니라 1시간짜리 토큰을 주고, 앱이 알아서 새로 받습니다. 90일 동안 쓰지 않으면 다시 연결해야 합니다.
 - 토큰으로는 `/mcp`만 쓸 수 있고 `/backup`은 쓸 수 없습니다. Redis에는 토큰의 해시만 저장합니다.
+- 앱은 연결할 때 넣은 API 키의 권한을 따릅니다. 읽기 전용 키를 넣으면 읽기만 할 수 있고, 백업용 키로는 연결할 수 없습니다.
 - 연결할 때 넣은 API 키를 폐기하면 그 앱도 바로 끊깁니다. 사용 기록과 요청 제한도 그 키의 이름으로 셉니다.
 - 연결 허용은 Claude와 ChatGPT의 정해진 주소로만 돌아갑니다. 다른 앱은 등록할 수 없습니다.
 
@@ -143,12 +144,15 @@ claude mcp list         # memo가 Connected로 나오면 됩니다
 
 ```sh
 npm run api-key -- create claude-code   # 키를 한 번만 보여 줍니다
-npm run api-key -- list                 # 이름과 만든 시각
+npm run api-key -- create viewer --read-only   # 읽기 도구만 보이고 쓸 수 있습니다
+npm run api-key -- create mac-mini --backup    # /backup만 쓸 수 있습니다
+npm run api-key -- list                 # 만든 시각, 권한, 이름
 npm run api-key -- revoke claude-code   # 다음 요청부터 막힙니다
 ```
 
 이 명령은 `REDIS_URL`의 Redis에 바로 연결합니다. Redis에는 키의 SHA-256 해시만 저장하므로 잃어버린 키는 다시 볼 수 없습니다.
-키가 없거나 틀리면 401, 1분 요청 수를 넘기면 429와 `Retry-After`를 돌려줍니다.
+옵션 없이 만든 키와 권한이 생기기 전에 만든 키(`full`)는 모두 할 수 있습니다. 권한은 바꿀 수 없으니 새 키를 만들고 예전 키를 폐기하세요.
+키가 없거나 틀리면 401, 권한이 없는 주소면 403, 1분 요청 수를 넘기면 429와 `Retry-After`를 돌려줍니다.
 MCP 클라이언트는 도구를 한 번 부를 때 HTTP 요청을 여러 번 보낼 수 있습니다.
 
 ## 암호화
@@ -191,13 +195,13 @@ npm run usage -- 200
 
 ## 백업과 복원
 
-`GET /backup`은 모든 메모와 프롬프트를 암호문 그대로 내보냅니다. MCP와 같은 API 키를 씁니다.
+`GET /backup`은 모든 메모와 프롬프트를 암호문 그대로 내보냅니다. 백업용 키(`--backup`)나 모든 권한이 있는 API 키가 필요합니다.
 백업에는 암호화 키, API 키, 사용 기록이 들어 있지 않습니다. 복원하려면 `MEMO_ENCRYPTION_KEY`가 꼭 필요하니 백업과 다른 곳에 따로 보관하세요.
 
 ### 맥미니에서 매일 백업하기
 
 1. 저장소를 받은 폴더에서 `npm ci && npm run build`를 실행합니다.
-2. 백업용 API 키를 만들고(`npm run api-key -- create mac-mini-backup`), 같은 폴더에 `.env.backup` 파일을 만들어 `chmod 600 .env.backup`으로 잠급니다.
+2. 백업용 API 키를 만들고(`npm run api-key -- create mac-mini-backup --backup`), 같은 폴더에 `.env.backup` 파일을 만들어 `chmod 600 .env.backup`으로 잠급니다.
 
    ```sh
    MEMO_SERVER_URL=   # 서버 주소. 이 컴퓨터가 아니면 https여야 합니다
@@ -216,6 +220,8 @@ npm run usage -- 200
    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.zzemal.memo-backup.plist
    launchctl kickstart gui/$(id -u)/com.zzemal.memo-backup   # 지금 한 번 실행
    ```
+
+이미 모든 권한이 있는 키로 백업하고 있었다면 `--backup` 키를 새로 만들어 `.env.backup`을 바꾸고 예전 키를 폐기하세요.
 
 실행할 때마다 `memos-<UTC 시각>.ndjson` 파일이 새로 생기고, 끝까지 받은 백업만 저장합니다. 오래된 파일은 자동으로 지우지 않습니다.
 결과는 `~/Library/Logs/memo-backup.log`에 남습니다.

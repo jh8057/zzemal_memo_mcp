@@ -7,7 +7,7 @@ import {
   toNodeHandler,
 } from '@modelcontextprotocol/node';
 import { type AuthInfo, createMcpHandler } from '@modelcontextprotocol/server';
-import type { Access, ApiKeys } from './api-keys.js';
+import type { Access, ApiKeys, Permission } from './api-keys.js';
 import { backupLines } from './backup-format.js';
 import { createMemoServer } from './mcp-server.js';
 import type { MemoStore } from './memo-store.js';
@@ -36,7 +36,7 @@ export interface HttpServerOptions {
  * few seconds and Upstash counts every command.
  * /mcp is a stateless MCP endpoint: every request gets a fresh MCP server.
  * /backup returns every memo and prompt, still encrypted.
- * Both need an API key. /mcp also takes the tokens of apps that signed in at the OAuth paths.
+ * Both need an API key with permission for that path. /mcp also takes the tokens of apps that signed in at the OAuth paths.
  */
 export function createHttpServer({
   store,
@@ -47,7 +47,12 @@ export function createHttpServer({
   publicHost,
 }: HttpServerOptions): Server {
   const handleMcp = toNodeHandler(
-    createMcpHandler(({ authInfo }) => createMemoServer(store, prompts, usage, authInfo!.clientId)),
+    createMcpHandler(({ authInfo }) =>
+      createMemoServer(store, prompts, usage, {
+        client: authInfo!.clientId,
+        readOnly: !authInfo!.scopes.includes('full'),
+      }),
+    ),
   );
   // Without these, a web page could reach the local server through DNS rebinding.
   const allowedHosts = publicHost === undefined ? LOCAL_HOSTS : [...LOCAL_HOSTS, publicHost];
@@ -77,8 +82,8 @@ export function createHttpServer({
     }
     const auth =
       path === '/mcp'
-        ? await authorize(req, res, checkToken, oauthHttp?.challenge)
-        : await authorize(req, res, (apiKey) => apiKeys.check(apiKey));
+        ? await authorize(req, res, ['full', 'read-only'], checkToken, oauthHttp?.challenge)
+        : await authorize(req, res, ['full', 'backup'], (apiKey) => apiKeys.check(apiKey));
     if (!auth) return;
     if (path === '/mcp') {
       await handleMcp(Object.assign(req, { auth }), res);
@@ -107,19 +112,25 @@ export function createHttpServer({
   });
 }
 
-/** Answers the request itself and returns null when the token is missing, wrong or over its limit. */
+/**
+ * Answers the request itself and returns null when the token is missing, wrong, over its limit or
+ * has none of the permissions. The permission of the token becomes the only scope.
+ */
 async function authorize(
   req: IncomingMessage,
   res: ServerResponse,
+  permissions: Permission[],
   check: (token: string) => Promise<Access>,
   challenge = 'Bearer',
 ): Promise<AuthInfo | null> {
   const token = /^Bearer +(\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
   const access = token ? await check(token) : { status: 'unknown-key' as const };
   if (token && access.status === 'allowed') {
-    return { token, clientId: access.name, scopes: [] };
-  }
-  if (access.status === 'rate-limited') {
+    if (permissions.includes(access.permission)) {
+      return { token, clientId: access.name, scopes: [access.permission] };
+    }
+    res.writeHead(403).end();
+  } else if (access.status === 'rate-limited') {
     res.writeHead(429, { 'Retry-After': access.retryAfterSeconds }).end();
   } else {
     res.writeHead(401, { 'WWW-Authenticate': challenge }).end();

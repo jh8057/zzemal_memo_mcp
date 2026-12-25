@@ -287,6 +287,48 @@ test('rejects requests without a valid API key', async () => {
   expect((await post(`Bearer ${apiKey}`)).status).toBe(401);
 });
 
+test('a read-only key sees and runs only the tools that change nothing', async () => {
+  const { id } = JSON.parse((await call('memo_save', { content: 'memo' })).text);
+  const all = (await client.listTools()).tools;
+  const key = await apiKeys.create('reader', 'read-only');
+  const reader = new Client({ name: 'test', version: '0.0.0' });
+  await reader.connect(
+    new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${key}` } },
+    }),
+  );
+  const { tools } = await reader.listTools();
+  const names = tools.map(({ name }) => name).sort();
+  expect(names).toEqual(
+    all.filter(({ annotations }) => annotations?.readOnlyHint).map(({ name }) => name).sort(),
+  );
+  expect(names).toContain('memo_read');
+  expect(names).toContain('prompt_get');
+  expect(names.filter((name) => /save|update|delete|restore/.test(name))).toEqual([]);
+
+  expect((await reader.callTool({ name: 'memo_read', arguments: { id } })).isError).toBeFalsy();
+  await expect(reader.callTool({ name: 'memo_delete', arguments: { id } })).rejects.toThrow(
+    'memo_delete not found',
+  );
+  expect((await call('memo_read', { id })).isError).toBe(false);
+  expect(reader.getInstructions()).toContain('only read');
+  await reader.close();
+  expect(await backupStatus(key)).toBe(403);
+});
+
+test('a backup key can only download the backup', async () => {
+  const key = await apiKeys.create('mac-mini', 'backup');
+  expect(await backupStatus(key)).toBe(200);
+  expect((await post(`Bearer ${key}`)).status).toBe(403);
+});
+
+async function backupStatus(key: string) {
+  const headers = { authorization: `Bearer ${key}` };
+  const res = await fetch(`http://127.0.0.1:${port}/backup`, { headers });
+  await res.text();
+  return res.status;
+}
+
 test('answers 429 with Retry-After once a key is over its limit', async () => {
   const limited = await apiKeys.create('limited');
   // More than two windows' worth, so a minute boundary during the test does not matter.
