@@ -4,7 +4,7 @@ import { createServer, type RequestListener, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { ApiKeys } from '../src/api-keys.js';
 import { downloadBackup } from '../src/backup-client.js';
 import { backupLines, parseBackup } from '../src/backup-format.js';
@@ -223,6 +223,65 @@ test('saves no file when the download fails', async () => {
   for (const answer of answers) {
     const serverUrl = await listen(createServer(answer));
     await expect(downloadBackup({ serverUrl, apiKey: 'x', directory })).rejects.toThrow();
+  }
+  expect(await readdir(directory)).toEqual([]);
+});
+
+test('tries again when the server cannot be reached for a moment', async () => {
+  await store.save('memo');
+  const text = await backupText();
+  const answers: RequestListener[] = [
+    (_, res) => res.destroy(),
+    (_, res) => res.writeHead(503).end(),
+    (_, res) => res.writeHead(429).end(),
+    (_, res) => {
+      res.write(text);
+      setTimeout(() => res.destroy(), 20);
+    },
+    (_, res) => res.end(text),
+  ];
+  let requests = 0;
+  const serverUrl = await listen(createServer((req, res) => answers[requests++]!(req, res)));
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const options = { serverUrl, apiKey: 'key-marker', directory, retryDelaysMs: [1, 1, 1, 1] };
+    const { file, memos } = await downloadBackup(options);
+    expect(memos).toBe(1);
+    expect(await readFile(file, 'utf8')).toBe(text);
+    expect(await readdir(directory)).toHaveLength(1);
+    expect(log).toHaveBeenCalledTimes(4);
+    expect(log.mock.calls.join('\n')).not.toContain('key-marker');
+  } finally {
+    log.mockRestore();
+  }
+  expect(requests).toBe(5);
+});
+
+test('gives up after the last attempt, and at once when trying again cannot help', async () => {
+  const text = await backupText();
+  const cases: [RequestListener, string, number][] = [
+    [(_, res) => res.writeHead(503).end(), 'the server answered 503', 3],
+    [(_, res) => res.destroy(), 'could not download from the server (UND_ERR_SOCKET)', 3],
+    [(_, res) => res.writeHead(401).end(), 'the server answered 401', 1],
+    [(_, res) => res.writeHead(403).end(), 'the server answered 403', 1],
+    [(_, res) => res.end(text.slice(0, -10)), 'backup', 1],
+  ];
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    for (const [answer, message, expected] of cases) {
+      let requests = 0;
+      const serverUrl = await listen(
+        createServer((req, res) => {
+          requests++;
+          answer(req, res);
+        }),
+      );
+      const options = { serverUrl, apiKey: 'x', directory, retryDelaysMs: [1, 1] };
+      await expect(downloadBackup(options)).rejects.toThrow(message);
+      expect(requests).toBe(expected);
+    }
+  } finally {
+    log.mockRestore();
   }
   expect(await readdir(directory)).toEqual([]);
 });
