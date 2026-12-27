@@ -31,7 +31,8 @@ function instructions(readOnly: boolean): string {
 - When the user makes an important decision or tells you a lasting preference without asking you to remember it, offer in one short sentence to save it, and save only after they agree. Do not offer for small talk or one-off questions, and do not offer the same thing again after a no.
 - If a memo about the same thing exists, change it with memo_update instead of saving another one.
 - Never save passwords, API keys or other secrets.
-- When the user wants to review or study, get questions with card_due. Ask one, wait for the answer, compare it with card_read, then record the result with card_grade.`;
+- When the user wants to review or study, get questions with card_due. Ask one, wait for the answer, compare it with card_read, then record the result with card_grade.
+- Before adding review cards, look through card_list without a deck until there is no nextCursor. Leave out questions that mean the same as an existing one, and tell the user which ones you left out.`;
   return `This is the user's personal notebook. All of their AI assistants share it.
 - When you need something the user decided earlier or their preferences, look here first with memo_search or memo_list.
 ${saving}

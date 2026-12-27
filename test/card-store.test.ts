@@ -280,6 +280,76 @@ test('saves many cards at once and skips questions that exist', async () => {
   expect(await due(before, 10, 'deck')).toEqual(['b']);
 });
 
+test('lists every card, also one that is not due, and filters by deck', async () => {
+  const graded = await save(before, 'graded', { deck: 'a' });
+  const other = await save(before, 'other');
+  await before.grade(graded.id, 'good');
+  expect(await due(before, 10)).toEqual(['other']);
+
+  const page = await before.list(10);
+  expect(page).toMatchObject({ total: 2, unreadable: [] });
+  expect(page).not.toHaveProperty('next');
+  expect(page.cards.map(({ id }) => id)).toEqual([graded.id, other.id].sort());
+  expect(await before.list(10, { deck: ' a ' })).toMatchObject({ cards: [{ id: graded.id }], total: 1 });
+  expect(await before.list(10, { deck: 'A' })).toEqual({ cards: [], total: 0, unreadable: [] });
+});
+
+/** All pages of three cards, with something happening after each page. */
+async function listPages(store: CardStore, deck: string, between: (page: Card[]) => Promise<unknown>) {
+  const seen: string[] = [];
+  let after: string | undefined;
+  do {
+    const { cards, next } = await store.list(3, { deck, after });
+    seen.push(...cards.map(({ id }) => id));
+    after = next;
+    await between(cards);
+  } while (after !== undefined);
+  return seen;
+}
+
+test('pages neither skip nor repeat cards that are graded or deleted meanwhile', async () => {
+  const ids: string[] = [];
+  for (let i = 0; i < 10; i++) ids.push((await save(before, `q ${i}`, { deck: 'a' })).id);
+  ids.sort();
+
+  // The seventh card is deleted before its page, and the last card of each page after it was seen.
+  await before.delete(ids[6]!);
+  const seen = await listPages(before, 'a', async (page) => {
+    for (const { id } of page.slice(0, 2)) await before.grade(id, 'good');
+    await before.delete(page.at(-1)!.id);
+    // One from a later page moves to the end of the review order.
+    await before.grade(ids[8]!, 'again');
+  });
+  expect(seen).toEqual(ids.filter((id) => id !== ids[6]));
+});
+
+test('pages through a deck while its cards move to a new key', async () => {
+  const ids: string[] = [];
+  for (let i = 0; i < 5; i++) ids.push((await save(before, `old ${i}`, { deck: 'a' })).id);
+  await during.rotateKeys();
+  // In the set of the old key, as when a rotation is only half done.
+  for (let i = 0; i < 5; i++) ids.push((await save(before, `late ${i}`, { deck: 'a' })).id);
+  ids.sort();
+
+  expect((await during.list(3, { deck: 'a' })).total).toBe(10);
+  expect(await listPages(during, 'a', async () => {})).toEqual(ids);
+  expect(await listPages(during, 'a', () => during.rotateKeys())).toEqual(ids);
+  expect(await listPages(after, 'a', async () => {})).toEqual(ids);
+});
+
+test('the list names damaged cards and goes on past them', async () => {
+  const ids: string[] = [];
+  for (let i = 0; i < 4; i++) ids.push((await save(before, `q ${i}`)).id);
+  ids.sort();
+  for (const id of ids.slice(0, 2)) await db.redis.hSet(`${db.prefix}card:${id}`, 'data', 'damaged');
+
+  const first = await before.list(2);
+  expect(first).toEqual({ cards: [], total: 4, unreadable: ids.slice(0, 2), next: ids[1] });
+  const second = await before.list(2, { after: first.next! });
+  expect(second.cards.map(({ id }) => id)).toEqual(ids.slice(2));
+  expect(second.unreadable).toEqual([]);
+});
+
 const DAY = 24 * 60 * 60 * 1000;
 
 test('counts cards, due cards and correct answers for each deck', async () => {

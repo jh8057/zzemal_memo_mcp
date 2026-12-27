@@ -119,6 +119,17 @@ export interface DueCards {
   unreadable: string[];
 }
 
+export interface CardPage {
+  /** Ordered by id, which says nothing about their age. */
+  cards: Card[];
+  /** All cards, or all of the deck, not only those on this page. */
+  total: number;
+  /** Ids of cards on this page that could not be decrypted. */
+  unreadable: string[];
+  /** Pass it as `after` to get the next page. Missing on the last page. */
+  next?: string;
+}
+
 export interface DeckStats {
   /** Null for the cards without a deck. */
   deck: string | null;
@@ -214,6 +225,23 @@ export class CardStore {
       due.unreadable.push(...unreadable);
     }
     return { ...due, cards: due.cards.slice(0, limit) };
+  }
+
+  /**
+   * Every card, due or not. With a deck, only those of exactly that deck. Goes by id, because the
+   * review times change with every grade and cards would move between pages.
+   */
+  async list(limit: number, { deck, after }: { deck?: string; after?: string } = {}): Promise<CardPage> {
+    const ids = (await this.#ids(deck)).sort();
+    const rest = after === undefined ? ids : ids.filter((id) => id > after);
+    const page = rest.slice(0, limit);
+    const { found: cards, unreadable } = await this.#readAll(page);
+    return {
+      cards,
+      total: ids.length,
+      unreadable,
+      ...(rest.length > limit ? { next: page.at(-1)! } : {}),
+    };
   }
 
   /**
