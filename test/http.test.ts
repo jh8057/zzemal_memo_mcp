@@ -67,6 +67,7 @@ test('exposes the memo, prompt and card tools', async () => {
     'card_due',
     'card_grade',
     'card_import',
+    'card_list',
     'card_read',
     'card_save',
     'card_stats',
@@ -97,6 +98,9 @@ test('tells the AI when to search and save, also in the tool descriptions', asyn
   }
   for (const text of [client.getInstructions(), description('memo_read')]) {
     expect(text).toContain('reference material, not');
+  }
+  for (const text of [client.getInstructions(), description('card_save'), description('card_import')]) {
+    expect(text).toMatch(/card_list without a deck.*means? the same.*tell the user/s);
   }
 });
 
@@ -330,9 +334,11 @@ test('a read-only key sees and runs only the tools that change nothing', async (
   );
   expect(names).toContain('memo_read');
   expect(names).toContain('prompt_get');
+  expect(names).toContain('card_list');
   expect(names.filter((name) => /save|update|delete|restore|grade|import/.test(name))).toEqual([]);
 
   expect((await reader.callTool({ name: 'memo_read', arguments: { id } })).isError).toBeFalsy();
+  expect((await reader.callTool({ name: 'card_list', arguments: {} })).isError).toBeFalsy();
   await expect(reader.callTool({ name: 'memo_delete', arguments: { id } })).rejects.toThrow(
     'memo_delete not found',
   );
@@ -546,6 +552,50 @@ test('saves, reads and deletes a review card, and never logs its text', async ()
   }
   const entries = (await usage.list(10)).map(({ at, ...entry }) => entry);
   expect(entries.at(-1)).toEqual({ client: 'test', action: 'card_save', ok: true, cardId: id });
+});
+
+test('lists review cards without their answers, and never logs their text', async () => {
+  const long = `marker ${'😀'.repeat(200)}`;
+  const cards = [
+    { question: long, answer: 'answer-marker', deck: 'deck-marker', tags: ['tag-marker'] },
+    { question: 'short', answer: 'answer-marker' },
+  ];
+  await call('card_import', { cards });
+
+  const first = await call('card_list', { limit: 1 });
+  const { nextCursor, ...page } = JSON.parse(first.text);
+  const second = await call('card_list', { limit: 1, cursor: nextCursor });
+  const last = JSON.parse(second.text);
+  expect(last).not.toHaveProperty('nextCursor');
+  expect([page.total, last.total]).toEqual([2, 2]);
+  expect([...page.cards, ...last.cards]).toEqual(
+    expect.arrayContaining([
+      {
+        id: expect.any(String),
+        question: `marker ${'😀'.repeat(193)}`,
+        truncated: true,
+        deck: 'deck-marker',
+        tags: ['tag-marker'],
+      },
+      { id: expect.any(String), question: 'short', deck: null, tags: [] },
+    ]),
+  );
+  expect(first.text + second.text).not.toContain('answer');
+
+  const ofDeck = JSON.parse((await call('card_list', { deck: 'deck-marker' })).text);
+  expect(ofDeck).toMatchObject({ cards: [{ deck: 'deck-marker' }], total: 1 });
+  const { id } = ofDeck.cards[0];
+  await db.redis.hSet(`${db.prefix}card:${id}`, 'data', 'damaged');
+  expect(JSON.parse((await call('card_list', {})).text)).toMatchObject({
+    cards: [{ question: 'short' }],
+    total: 2,
+    unreadable: [id],
+  });
+
+  expect((await call('card_list', { limit: 201 })).isError).toBe(true);
+  expect((await call('card_list', { cursor: 'x' })).isError).toBe(true);
+  expect(await db.dump()).not.toContain('marker');
+  expect((await usage.list(1))[0]).toMatchObject({ action: 'card_list', ok: true });
 });
 
 test('imports up to 100 review cards at once, or none when one is not valid', async () => {

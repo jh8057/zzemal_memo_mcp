@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { GRADES, seoulDay } from './card-schedule.js';
 import type { CardStore } from './card-store.js';
+import { previewAround } from './search-text.js';
 import {
   failure,
   json,
@@ -16,6 +17,11 @@ import type { UsageEntry } from './usage-log.js';
 
 const MAX_TEXT_LENGTH = 20_000;
 const MAX_IMPORT = 100;
+const QUESTION_PREVIEW_LENGTH = 200;
+
+/** Part of the description of the tools that add cards. */
+const CHECK_FIRST =
+  'First look through all pages of card_list without a deck. Leave out every question that means the same as an existing one, even in other words, and tell the user which ones you left out.';
 
 const cardId = z.uuid().describe('Card id returned by card_due or card_save');
 const deckName = shortText('deck');
@@ -78,6 +84,37 @@ export function registerCardTools(
   );
 
   server.registerTool(
+    'card_list',
+    {
+      title: 'List review cards',
+      description: `List all saved review cards, due or not, in no particular order. Use it to see which questions already exist before adding cards. It leaves out the model answers. When truncated is true, only the start of the question is shown. When nextCursor is present there are more cards: call again with it as cursor and the same deck. total counts all cards, or all of the deck. ${UNREADABLE}`,
+      inputSchema: z.object({
+        deck: deckName.optional().describe('Only cards of exactly this deck (case-sensitive)'),
+        limit: z.number().int().min(1).max(200).default(100).describe('Maximum number of cards'),
+        cursor: z
+          .uuid('cursor must be a nextCursor returned by the same tool')
+          .optional()
+          .describe('nextCursor of the previous page. Omit for the first page'),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    ({ deck, limit, cursor }) =>
+      logged({ action: 'card_list' }, async () => {
+        const page = await cards.list(limit, { deck, after: cursor });
+        return json({
+          cards: page.cards.map(({ id, question, deck, tags }) => {
+            const { preview, truncated } = previewAround(question, [], QUESTION_PREVIEW_LENGTH);
+            return { id, question: preview, ...(truncated ? { truncated } : {}), deck, tags };
+          }),
+          total: page.total,
+          ...reportUnreadable(page.unreadable),
+          // Left out of the JSON on the last page.
+          nextCursor: page.next,
+        });
+      }),
+  );
+
+  server.registerTool(
     'card_stats',
     {
       title: 'Review statistics',
@@ -100,8 +137,7 @@ export function registerCardTools(
     'card_save',
     {
       title: 'Save review card',
-      description:
-        'Save a question with its model answer as a card that the user will review by spaced repetition. Cards are separate from memos. The first review is due right away. A question can only be saved once.',
+      description: `Save a question with its model answer as a card that the user will review by spaced repetition. ${CHECK_FIRST} Cards are separate from memos. The first review is due right away. A question can only be saved once.`,
       inputSchema: newCard,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
@@ -123,7 +159,7 @@ export function registerCardTools(
     'card_import',
     {
       title: 'Save many review cards',
-      description: `Save up to ${MAX_IMPORT} review cards at once, as card_save does for one. Cards whose question already exists are skipped. Returns how many were saved and skipped. If the call fails, repeat it with the same cards: none is saved twice.`,
+      description: `Save up to ${MAX_IMPORT} review cards at once, as card_save does for one. ${CHECK_FIRST} Cards whose question already exists are skipped. Returns how many were saved and skipped. If the call fails, repeat it with the same cards: none is saved twice.`,
       inputSchema: z.object({ cards: z.array(newCard).min(1).max(MAX_IMPORT) }),
       annotations: {
         readOnlyHint: false,

@@ -26,14 +26,14 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.6.0",
-    "@types/node": "^22.20.8",
+    "@types/node": "^24.19.5",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
   "type": "module",
   "engines": {
-    "node": ">=22.12"
+    "node": ">=24"
   },
   "private": true
 }
