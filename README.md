@@ -36,7 +36,7 @@ flowchart LR
 
 ## 개발
 
-Node.js 22.12 이상과 Redis가 필요합니다.
+Node.js 24 이상과 Redis가 필요합니다.
 
 ```sh
 npm ci
