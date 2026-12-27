@@ -5,6 +5,34 @@ Claude, ChatGPT, Gemini, Claude Code가 같은 기억을 쓰는 개인용 공용
 
 > 따로 설정하지 않으면 서버는 이 컴퓨터(`127.0.0.1`)에서만 접속을 받습니다. 다른 기기에서 쓰려면 [배포](#배포)하세요.
 
+## 전체 구조
+
+MCP는 AI가 외부 도구를 쓸 때 따르는 통신 규칙입니다. 이 저장소는 그 규칙대로 대답하는 **MCP 서버**이고, 배포하면 AWS Lambda 같은 곳에서 돌아갑니다. AI에 넣는 주소 끝의 `/mcp`가 AI의 요청을 받는 창구입니다.
+
+```mermaid
+flowchart LR
+  subgraph AI["AI"]
+    apps["Claude 앱, ChatGPT"]
+    cli["Claude Code, Gemini CLI"]
+  end
+  subgraph PC["내 컴퓨터 (맥미니)"]
+    cmd["관리 명령<br/>api-key, usage 등"]
+    backup["매일 백업"]
+  end
+  server["MCP 서버 (AWS Lambda)<br/>키 확인, 암호화, 복호화"]
+  db[("Upstash Redis<br/>암호화한 메모, API 키의 해시")]
+
+  apps -->|"/mcp + 토큰"| server
+  cli -->|"/mcp + API 키"| server
+  backup -->|"/backup + 백업용 API 키"| server
+  server <-->|"REDIS_URL"| db
+  cmd -->|"REDIS_URL"| db
+```
+
+- AI와 백업은 서버를 거치고, 관리 명령은 서버를 거치지 않고 Upstash에 바로 연결합니다.
+- 메모는 서버가 암호화해서 Upstash에 저장하고, 읽을 때 풀어서 AI에게 줍니다. 백업은 암호문 그대로 받습니다.
+- 키를 어떻게 확인하는지는 [연결과 인증](#연결과-인증)에 있습니다.
+
 ## 개발
 
 Node.js 22.12 이상과 Redis가 필요합니다.
@@ -175,6 +203,63 @@ claude mcp list         # memo가 Connected로 나오면 됩니다
 ```
 
 `MEMO_API_KEY` 환경 변수에 API 키를 넣고 `gemini mcp list`를 실행해 memo가 Connected인지 봅니다. 신뢰하지 않은 폴더에서는 Disabled로 나옵니다.
+
+## 연결과 인증
+
+서버 주소를 알면 누구나 접속을 시도할 수 있으므로, 서버는 API 키로 주인이 허용한 연결인지 확인합니다.
+
+### 내 컴퓨터에서 만든 키를 서버가 아는 이유
+
+내 컴퓨터와 서버가 같은 Upstash를 보기 때문입니다. 키를 서버로 보내 등록하는 과정은 없습니다.
+
+1. `npm run api-key -- create <이름>`을 실행하면 내 컴퓨터가 무작위 키를 만들고, `REDIS_URL`로 Upstash에 접속해 키의 해시를 저장합니다. 해시는 원래 키로 되돌릴 수 없는 지문 같은 값입니다.
+2. 서버는 요청에 들어온 키를 같은 방식으로 해시합니다.
+3. 같은 해시가 Upstash에 있으면 맞는 키입니다. 없으면 거절합니다.
+
+그래서 다른 사람이 이 저장소를 받아 키를 만들어도 내 서버에서는 통하지 않습니다. `REDIS_URL`을 모르면 내 Upstash에 해시를 넣을 수 없기 때문입니다.
+
+### Claude 앱과 ChatGPT가 연결되는 순서
+
+연결할 때 열리는 "메모장을 연결할까요?" 화면은 이 서버가 보여 주는 페이지입니다([src/oauth-http.ts](src/oauth-http.ts)). 여기에 넣은 키는 서버만 받고, 앱에는 토큰(기간이 정해진 출입증)만 갑니다.
+
+```mermaid
+sequenceDiagram
+  actor me as 나 (브라우저)
+  participant app as Claude 앱, ChatGPT
+  participant server as MCP 서버
+  participant db as Upstash
+
+  me->>app: 서버 주소를 넣고 연결
+  app->>server: /mcp 요청
+  server-->>app: 401, 로그인할 곳 안내
+  app->>me: 서버의 연결 화면을 연다
+  me->>server: API 키를 넣고 허용
+  server->>db: 키의 해시가 있는지 확인
+  db-->>server: 있음
+  server-->>me: 일회용 코드와 함께 앱으로 돌려보냄
+  me->>app: 일회용 코드
+  app->>server: 코드를 토큰으로 교환
+  server-->>app: 1시간짜리 토큰과 갱신용 토큰
+  app->>server: 이후 모든 /mcp 요청에 토큰을 보냄
+```
+
+토큰의 기간과 권한은 [OAuth 연결이 하는 일](#oauth-연결이-하는-일)에 있습니다. Claude Code와 Gemini CLI는 이 과정 없이 API 키를 요청마다 직접 보냅니다.
+
+### 비밀값마다 막는 것
+
+| 비밀값 | 있는 곳 | 새면 생기는 일 |
+| --- | --- | --- |
+| `REDIS_URL` | `.env`, 서버의 환경 변수 | 데이터를 지우거나 바꿀 수 있고, **API 키를 새로 만들 수 있습니다**. 서버 주소까지 알면 그 키로 접속해 메모를 읽을 수 있습니다 |
+| `MEMO_ENCRYPTION_KEY` | `.env`, 서버의 환경 변수, 비밀 저장소 | 이것만으로는 아무것도 못 합니다. `REDIS_URL`이나 백업 파일까지 있으면 메모를 풀 수 있습니다 |
+| API 키 | 만든 사람, Claude Code 등의 설정 | 서버 주소를 알면 그 키의 권한만큼 쓸 수 있습니다. 폐기하면 바로 막힙니다 |
+
+API 키를 만드는 데는 `REDIS_URL`만 있으면 되고 `MEMO_ENCRYPTION_KEY`는 필요 없습니다. 암호화 키는 Upstash의 데이터나 백업 파일만 샜을 때 내용을 지켜 줍니다. 서버는 맞는 API 키로 온 요청에는 메모를 풀어서 주므로, `REDIS_URL`이 샜을 때는 암호화만으로 막을 수 없습니다.
+
+`REDIS_URL`이 샜다면:
+
+1. Upstash에서 데이터베이스 비밀번호를 바꾸고, `.env`와 서버의 `REDIS_URL`을 새 주소로 바꿉니다. Lambda는 `./scripts/deploy-lambda.sh`를 다시 실행합니다.
+2. `npm run api-key -- list`에 나오는 키를 **모두** 폐기하고 새로 만듭니다. 모르는 키만 지우면 원래 있던 키에 몰래 붙여 둔 토큰이 남을 수 있습니다.
+3. AI와 백업을 새 키로 다시 연결합니다.
 
 ## API 키
 
