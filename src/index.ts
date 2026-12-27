@@ -12,8 +12,7 @@ import { UsageLog } from './usage-log.js';
 
 async function main() {
   const { host, port } = listenAddress(process.env);
-  // Render sets its variable by itself.
-  const publicHost = parsePublicHost(process.env.PUBLIC_HOST || process.env.RENDER_EXTERNAL_HOSTNAME);
+  const publicHost = parsePublicHost(process.env.PUBLIC_HOST);
   const cipher = parseEncryptionKey(
     process.env.MEMO_ENCRYPTION_KEY,
     process.env.MEMO_PREVIOUS_ENCRYPTION_KEY,

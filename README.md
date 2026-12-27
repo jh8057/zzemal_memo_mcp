@@ -1,13 +1,14 @@
 # zzemal_memo_mcp
 
-Claude, ChatGPT, Gemini, Claude Code가 같은 기억을 쓰는 개인용 공용 메모장 MCP 서버입니다.
-할 일과 설계 원칙은 [BACKLOG.md](BACKLOG.md)에 있습니다.
+Claude, ChatGPT, Claude Code, Gemini CLI가 같은 기억을 쓰는 개인용 공용 메모장 MCP 서버입니다.
+서버는 AWS Lambda(도쿄)에, 메모는 Upstash Redis에 두고 씁니다.
+할 일과 설계 원칙은 [BACKLOG.md](BACKLOG.md)에 있습니다. 처음부터 하나씩 따라 하려면 [설치 안내](docs/setup-guide.html)를 내려받아 브라우저로 여세요.
 
 > 따로 설정하지 않으면 서버는 이 컴퓨터(`127.0.0.1`)에서만 접속을 받습니다. 다른 기기에서 쓰려면 [배포](#배포)하세요.
 
 ## 전체 구조
 
-MCP는 AI가 외부 도구를 쓸 때 따르는 통신 규칙입니다. 이 저장소는 그 규칙대로 대답하는 **MCP 서버**이고, 배포하면 AWS Lambda 같은 곳에서 돌아갑니다. AI에 넣는 주소 끝의 `/mcp`가 AI의 요청을 받는 창구입니다.
+MCP는 AI가 외부 도구를 쓸 때 따르는 통신 규칙입니다. 이 저장소는 그 규칙대로 대답하는 **MCP 서버**이고, AWS Lambda에서 돌아갑니다. AI에 넣는 주소 끝의 `/mcp`가 AI의 요청을 받는 창구입니다.
 
 ```mermaid
 flowchart LR
@@ -58,7 +59,7 @@ npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나�
 | `MEMO_PREVIOUS_ENCRYPTION_KEY` | 없음. [키를 교체](#암호화-키-교체)하는 동안에만 넣는 이전 키 |
 | `RATE_LIMIT_PER_MINUTE` | `120`. API 키마다 1분에 받는 HTTP 요청 수 |
 | `HOST` | `127.0.0.1`. Docker 이미지에서는 `0.0.0.0` |
-| `PUBLIC_HOST` | 없음. 배포한 서버의 호스트 이름(`https://` 없이). 있어야 OAuth가 켜진다. Lambda 배포 스크립트와 Render에서는 자동으로 정해진다 |
+| `PUBLIC_HOST` | 없음. 배포한 서버의 호스트 이름(`https://` 없이). 있어야 OAuth가 켜진다. Lambda 배포 스크립트가 자동으로 넣는다 |
 
 ## Upstash 준비
 
@@ -102,8 +103,6 @@ npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나�
 
 ## 배포
 
-AWS Lambda를 권합니다. 쉬다가 받는 첫 요청이 Render 무료 서비스보다 빠를 것으로 보고 골랐습니다.
-
 ### AWS Lambda에 배포
 
 [scripts/deploy-lambda.sh](scripts/deploy-lambda.sh)가 [Lambda Web Functions](https://docs.aws.amazon.com/lambda/latest/dg/web-functions.html)에 올립니다. Node.js 서버를 그대로 실행하므로 따로 바꿀 코드가 없습니다.
@@ -130,18 +129,6 @@ AWS Lambda를 권합니다. 쉬다가 받는 첫 요청이 Render 무료 서비�
 [요금](https://aws.amazon.com/lambda/pricing/)은 요청 100만 건에 $0.30, 실제로 쓴 CPU 1초에 $0.0000277, 켜져 있는 동안 쓴 메모리 1GB·초에 $0.0000037입니다(미국 동부 기준). 메모리 150MB로 한 달 내내 켜져 있어도 메모리 요금은 $1.5쯤입니다.
 
 지우려면 `aws lambda-web delete-web-function --function-name zzemal-memo --region ap-northeast-1`을 실행합니다. 배포할 때 만든 S3 버킷, IAM 역할, 로그는 따로 지워야 합니다.
-
-### Render에 배포
-
-[render.yaml](render.yaml)은 [Render](https://render.com) 무료 웹 서비스에 맞춘 설정입니다.
-
-1. [Upstash를 준비](#upstash-준비)합니다. `render.yaml`의 지역은 싱가포르입니다.
-2. Render에서 **New > Blueprint**로 이 저장소를 연결하고, `REDIS_URL`과 `MEMO_ENCRYPTION_KEY`에 `.env`와 같은 값을 넣습니다.
-3. `https://<서비스 이름>.onrender.com/healthz`를 열어 `ok`가 나오면 [AI를 연결](#ai-연결)합니다.
-
-`main`에 머지하면 CI가 통과한 뒤 자동으로 다시 배포됩니다.
-무료 서비스는 15분 동안 요청이 없으면 잠들고, 다음 요청 때 깨어나는 데 1분쯤 걸립니다. 처음 연결이 실패하면 잠시 뒤 다시 시도하세요.
-직접 만든 도메인을 붙이면 Render의 환경 변수에 `PUBLIC_HOST`를 그 도메인으로 추가하세요. 그때부터 `onrender.com` 주소로는 접속할 수 없고, Claude 앱과 ChatGPT는 새 주소로 다시 연결해야 합니다.
 
 ### 다른 곳에 배포
 
