@@ -459,6 +459,20 @@ test('saves, gets, lists and deletes a prompt, apart from the memos', async () =
   }
 });
 
+test('prompt_list tells when the prompts it cannot decrypt were changed', async () => {
+  await call('prompt_save', { name: 'bad', content: 'text' });
+  const key = `${db.prefix}prompts`;
+  const updatedAt = '2026-01-01T00:00:00.000Z';
+  const [hash] = await db.redis.hKeys(key);
+  await db.redis.hSet(key, hash!, JSON.stringify({ data: 'damaged', keyVersion: 1, updatedAt }));
+  const good = JSON.parse((await call('prompt_save', { name: 'good', content: 'text' })).text);
+
+  const listed = await call('prompt_list', {});
+  expect(listed.isError).toBe(false);
+  expect(JSON.parse(listed.text)).toEqual({ prompts: [good], unreadable: [updatedAt] });
+  expect((await call('prompt_get', { name: 'bad' })).isError).toBe(true);
+});
+
 test('checks prompt names and never logs them', async () => {
   // 100 characters, but 300 when decomposed.
   const longest = '각'.repeat(100).normalize('NFD');

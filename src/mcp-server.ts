@@ -206,16 +206,18 @@ export function createMemoServer(
     {
       title: 'List prompts',
       description:
-        'List the names of all saved prompts, the most recently changed first. Use prompt_get for the text of one.',
+        'List the names of all saved prompts, the most recently changed first. Use prompt_get for the text of one. If unreadable is present, it has the times when prompts that the server could not decrypt were last changed: tell the user. Their names are unknown.',
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     () =>
-      logged({ action: 'prompt_list' }, async () =>
-        json({
-          prompts: (await prompts.list()).map(({ name, updatedAt }) => ({ name, updatedAt })),
-        }),
-      ),
+      logged({ action: 'prompt_list' }, async () => {
+        const { prompts: found, unreadable } = await prompts.list();
+        return json({
+          prompts: found.map(({ name, updatedAt }) => ({ name, updatedAt })),
+          ...reportUnreadable(unreadable),
+        });
+      }),
   );
 
   if (readOnly) return server;

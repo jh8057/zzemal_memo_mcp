@@ -1,4 +1,5 @@
 import type { PromptRecord } from './backup-format.js';
+import { decryptAll } from './decrypt-all.js';
 import type { MemoCipher } from './memo-cipher.js';
 import { normalize } from './normalize.js';
 import type { Redis } from './redis.js';
@@ -31,6 +32,15 @@ export interface Prompt {
   name: string;
   content: string;
   updatedAt: string;
+}
+
+export interface Prompts {
+  prompts: Prompt[];
+  /**
+   * When each prompt that could not be decrypted was last changed. Its name is encrypted too, so
+   * this is all that can tell the user which one it is.
+   */
+  unreadable: string[];
 }
 
 export interface PromptStoreOptions {
@@ -79,9 +89,14 @@ export class PromptStore {
   }
 
   /** Every prompt, the most recently changed first. */
-  async list(): Promise<Prompt[]> {
-    const prompts = (await this.exportRecords()).map((record) => this.#decrypt(record));
-    return prompts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  async list(): Promise<Prompts> {
+    const records = await this.exportRecords();
+    records.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const { found: prompts, unreadable } = decryptAll(
+      records.map((record) => ({ ...record, id: record.updatedAt })),
+      (record) => this.#decrypt(record),
+    );
+    return { prompts, unreadable };
   }
 
   /** Returns false when there was no such prompt. */

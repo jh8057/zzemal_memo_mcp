@@ -92,7 +92,7 @@ test('backs up through the server and restores after everything is lost', async 
     prompts: { restored: 1, skipped: 0 },
     cards: { restored: 1, skipped: 0 },
   });
-  expect(await prompts.list()).toEqual([prompt]);
+  expect((await prompts.list()).prompts).toEqual([prompt]);
   expect(await cards.read(saved.card.id)).toEqual(saved.card);
   expect((await store.list(200)).memos).toEqual(before);
   expect((await store.list(10, { tag: 'b' })).memos).toEqual([before[0]]);
@@ -154,7 +154,7 @@ test('restore keeps existing prompts and brings back only missing ones', async (
   const changed = await prompts.save('kept', 'new', true);
 
   expect((await restoreBackup(backup, store, prompts, cards)).prompts).toEqual({ restored: 1, skipped: 1 });
-  expect(await prompts.list()).toEqual([changed, lost]);
+  expect((await prompts.list()).prompts).toEqual([changed, lost]);
 });
 
 test('restores a backup from before prompts and cards existed', async () => {
