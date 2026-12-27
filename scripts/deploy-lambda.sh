@@ -54,15 +54,15 @@ settings=(
   --env "REDIS_URL=$REDIS_URL"
   --env "MEMO_ENCRYPTION_KEY=$MEMO_ENCRYPTION_KEY"
 )
-# Left empty, it would stay from an earlier deploy during a key change.
 if [ -n "$MEMO_PREVIOUS_ENCRYPTION_KEY" ]; then
   settings+=(--env "MEMO_PREVIOUS_ENCRYPTION_KEY=$MEMO_PREVIOUS_ENCRYPTION_KEY")
-else
-  settings+=(--unset-env MEMO_PREVIOUS_ENCRYPTION_KEY)
 fi
 
 echo "AWS Lambda($REGION)에 올리는 중..."
 if domain="$(endpoint_domain 2>/dev/null)"; then
+  # Left out, it would stay from an earlier deploy during a key change. The AWS CLI refuses
+  # --unset-env when it creates the function.
+  [ -n "$MEMO_PREVIOUS_ENCRYPTION_KEY" ] || settings+=(--unset-env MEMO_PREVIOUS_ENCRYPTION_KEY)
   deploy --code "$stage" "${settings[@]}" --env "PUBLIC_HOST=$domain"
 else
   # A mistake must not become expensive: two copies of the server are the lowest limit there is.
