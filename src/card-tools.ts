@@ -10,6 +10,7 @@ import {
   longText,
   MAX_TAGS,
   reportUnreadable,
+  RULES_FIRST,
   shortText,
   UNREADABLE,
 } from './tool-kit.js';
@@ -65,7 +66,7 @@ export function registerCardTools(
     'card_due',
     {
       title: 'Cards to review',
-      description: `Get the review cards that are due now, the longest overdue first. Use it when the user wants to review or study. It leaves out the model answers: ask one question at a time, let the user answer, and only then call card_read for the model answer to grade against. Record the result with card_grade. total counts every card that is due. ${UNREADABLE}`,
+      description: `${RULES_FIRST} Get the review cards that are due now, the longest overdue first. Use it when the user wants to review or study. It leaves out the model answers: ask one question at a time, let the user answer, and only then call card_read for the model answer to grade against. Record the result with card_grade. total counts every card that is due. ${UNREADABLE}`,
       inputSchema: z.object({
         deck: deckName.optional().describe('Only cards of exactly this deck (case-sensitive)'),
         limit: z.number().int().min(1).max(50).default(5).describe('Maximum number of cards'),
@@ -137,7 +138,7 @@ export function registerCardTools(
     'card_save',
     {
       title: 'Save review card',
-      description: `Save a question with its model answer as a card that the user will review by spaced repetition. ${CHECK_FIRST} Cards are separate from memos. The first review is due right away. A question can only be saved once.`,
+      description: `${RULES_FIRST} Save a question with its model answer as a card that the user will review by spaced repetition. ${CHECK_FIRST} Cards are separate from memos. The first review is due right away. A question can only be saved once.`,
       inputSchema: newCard,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
@@ -159,7 +160,7 @@ export function registerCardTools(
     'card_import',
     {
       title: 'Save many review cards',
-      description: `Save up to ${MAX_IMPORT} review cards at once, as card_save does for one. ${CHECK_FIRST} Cards whose question already exists are skipped. Returns how many were saved and skipped. If the call fails, repeat it with the same cards: none is saved twice.`,
+      description: `${RULES_FIRST} Save up to ${MAX_IMPORT} review cards at once, as card_save does for one. ${CHECK_FIRST} Cards whose question already exists are skipped. Returns how many were saved and skipped. If the call fails, repeat it with the same cards: none is saved twice.`,
       inputSchema: z.object({ cards: z.array(newCard).min(1).max(MAX_IMPORT) }),
       annotations: {
         readOnlyHint: false,
