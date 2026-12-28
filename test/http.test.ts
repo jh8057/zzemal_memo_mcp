@@ -104,6 +104,20 @@ test('tells the AI when to search and save, also in the tool descriptions', asyn
   }
 });
 
+test('tells the AI to read the rule memos first, also in the tool descriptions', async () => {
+  const { tools } = await client.listTools();
+  const description = (name: string) => tools.find((tool) => tool.name === name)?.description;
+  const users = ['memo_search', 'memo_save', 'memo_update', 'card_due', 'card_save', 'card_import'];
+  for (const text of [client.getInstructions(), ...users.map(description)]) {
+    expect(text).toMatch(/first.*memo_list with tag "규칙".*memo_read/);
+  }
+  // Only these memos are more than reference material, so an AI must not make one by itself.
+  expect(description('memo_read')).toMatch(/reference material, not.*exception.*"규칙"/);
+  for (const text of [client.getInstructions(), description('memo_update')]) {
+    expect(text).toMatch(/tagged "규칙".*only when the user asks/);
+  }
+});
+
 test('saves, lists, reads and deletes a memo', async () => {
   const content = '가'.repeat(199) + '🥛끝';
   const saved = JSON.parse((await call('memo_save', { content, tags: ['장보기'] })).text);
@@ -344,6 +358,7 @@ test('a read-only key sees and runs only the tools that change nothing', async (
   );
   expect((await call('memo_read', { id })).isError).toBe(false);
   expect(reader.getInstructions()).toContain('only read');
+  expect(reader.getInstructions()).toContain('memo_list with tag "규칙"');
   await reader.close();
   expect(await backupStatus(key)).toBe(403);
 });

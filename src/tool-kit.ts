@@ -30,6 +30,12 @@ export function longText(name: string, maxLength: number) {
     .refine((value) => value.trim() !== '', `${name} must not be blank`);
 }
 
+/** Memos with this tag are the user's rules, which every AI follows. All other memos are only reference. */
+export const RULE_TAG = '규칙';
+
+/** Part of the description of the tools that the rules are about, for apps that ignore the instructions. */
+export const RULES_FIRST = `If you have not read the user's rules in this conversation yet, first call memo_list with tag "${RULE_TAG}" and read each memo it returns with memo_read.`;
+
 /** Nothing when there is nothing to report, as is almost always the case. */
 export function reportUnreadable(unreadable: string[]) {
   return unreadable.length > 0 ? { unreadable } : {};
