@@ -227,7 +227,35 @@ test('search reaches old memos, stops once it has enough and leaves nothing in R
 
   // A search that got as far as this memo would report it.
   await db.redis.hSet(`${db.prefix}memo:${oldest.id}`, 'data', 'damaged');
-  expect(await store.search(['needle'], 1)).toEqual({ memos: [newest], unreadable: [] });
+  expect(await store.search(['needle'], 1)).toEqual({
+    memos: [newest],
+    unreadable: [],
+    mayHaveMore: true,
+  });
+});
+
+test('search tells when it stopped before the end', async () => {
+  const mayHaveMore = async (limit: number, tag?: string) =>
+    (await store.search(['needle'], limit, tag)).mayHaveMore;
+  await store.save('needle 1', ['a']);
+  await store.save('needle 2', ['a']);
+  await store.save('needle 3');
+
+  // All memos fit in one batch, so the answer is exact.
+  expect(await mayHaveMore(2)).toBe(true);
+  expect(await mayHaveMore(3)).toBe(false);
+  expect(await mayHaveMore(4)).toBe(false);
+  expect(await mayHaveMore(1, 'a')).toBe(true);
+  expect(await mayHaveMore(2, 'a')).toBe(false);
+
+  // The three matches are now in the last of two batches, behind a full one without any.
+  for (let i = 0; i < 50; i++) await store.save(`memo ${i}`);
+  expect(await mayHaveMore(2)).toBe(true);
+  expect(await mayHaveMore(3)).toBe(false);
+
+  // Found enough in the first batch, and the second one was not looked at.
+  await store.save('needle 4');
+  expect(await mayHaveMore(1)).toBe(true);
 });
 
 /** Every page of a list. `between` runs after each page. */
@@ -284,10 +312,14 @@ test('a memo that cannot be decrypted is reported and does not hide the others',
 
   const all = { memos: [last, first], unreadable: expect.arrayContaining([damaged.id, foreign.id]) };
   expect(await store.list(10)).toEqual(all);
-  expect(await store.search(['needle'], 10)).toEqual(all);
+  expect(await store.search(['needle'], 10)).toEqual({ ...all, mayHaveMore: false });
   const tagged = { memos: [last, first], unreadable: [damaged.id] };
   expect(await store.list(10, { tag: 'a' })).toEqual(tagged);
-  expect(await store.search(['first'], 10, 'a')).toEqual({ memos: [first], unreadable: [damaged.id] });
+  expect(await store.search(['first'], 10, 'a')).toEqual({
+    memos: [first],
+    unreadable: [damaged.id],
+    mayHaveMore: false,
+  });
   // Paging goes on past it.
   const page = await store.list(1, { tag: 'a', after: (await store.list(1, { tag: 'a' })).next });
   expect(page).toMatchObject({ memos: [], unreadable: [damaged.id], next: { id: damaged.id } });
