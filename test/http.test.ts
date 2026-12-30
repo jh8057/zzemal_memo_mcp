@@ -231,11 +231,13 @@ test('searches memos and shows the text around the match', async () => {
       },
     ],
   });
-  const count = async (args: Record<string, unknown>) =>
-    JSON.parse((await call('memo_search', args)).text).memos.length;
-  expect(await count({ query: 'needle' })).toBe(2);
-  expect(await count({ query: 'needle', limit: 1 })).toBe(1);
-  expect(await count({ query: 'needle', tag: 'work' })).toBe(1);
+  const search = async (args: Record<string, unknown>) => {
+    const { memos, mayHaveMore } = JSON.parse((await call('memo_search', args)).text);
+    return [memos.length, mayHaveMore];
+  };
+  expect(await search({ query: 'needle' })).toEqual([2, undefined]);
+  expect(await search({ query: 'needle', limit: 1 })).toEqual([1, true]);
+  expect(await search({ query: 'needle', tag: 'work' })).toEqual([1, undefined]);
   expect((await call('memo_search', { query: ' ' })).isError).toBe(true);
 });
 

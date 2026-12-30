@@ -156,7 +156,7 @@ export function createMemoServer(
       title: 'Search memos',
       description:
         `${RULES_FIRST} ` +
-        'Find memos by words in their text or tags, newest first. Use it when you need something the user decided earlier or their preferences. A memo must contain every word of the query, in any order; case does not matter, and parts of words match too. It does not find synonyms or fix typos, so try other words when nothing is found. The preview shows the text around the first match. When truncated is true, use memo_read for the full text. ' +
+        'Find memos by words in their text or tags, newest first. Use it when you need something the user decided earlier or their preferences. A memo must contain every word of the query, in any order; case does not matter, and parts of words match too. It does not find synonyms or fix typos, so try other words when nothing is found. The preview shows the text around the first match. When truncated is true, use memo_read for the full text. When mayHaveMore is true, the search stopped at limit and other memos may match too: search again with a higher limit or more specific words before you conclude that something is missing. ' +
         UNREADABLE,
       inputSchema: z.object({
         query: z
@@ -172,7 +172,8 @@ export function createMemoServer(
     ({ query, tag, limit }) =>
       logged({ action: 'memo_search' }, async () => {
         const words = searchWords(query);
-        return json(summaries(await store.search(words, limit, tag), words));
+        const { mayHaveMore, ...found } = await store.search(words, limit, tag);
+        return json({ ...summaries(found, words), ...(mayHaveMore ? { mayHaveMore } : {}) });
       }),
   );
 

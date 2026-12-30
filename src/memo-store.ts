@@ -104,6 +104,11 @@ export interface Memos<T extends Memo = Memo> {
   unreadable: string[];
 }
 
+export interface SearchResult extends Memos {
+  /** The search stopped at its limit, and memos beyond it match or were not looked at. */
+  mayHaveMore: boolean;
+}
+
 export interface Page<T extends Memo = Memo> extends Memos<T> {
   /** Pass it as `after` to get the next page. Missing on the last page. */
   next?: Position;
@@ -226,17 +231,22 @@ export class MemoStore {
    * Decrypts memo after memo, because an index of the words would reveal the text to Redis.
    * `unreadable` has the memos that the search came across, whether they would match or not.
    */
-  async search(words: string[], limit: number, tag?: string): Promise<Memos> {
+  async search(words: string[], limit: number, tag?: string): Promise<SearchResult> {
     const wanted = tag === undefined ? undefined : normalize(tag);
     const found: Memos = { memos: [], unreadable: [] };
-    for await (const { memos, unreadable } of this.#scan(wanted)) {
+    let mayHaveMore = false;
+    for await (const { memos, unreadable, last } of this.#scan(wanted)) {
       found.unreadable.push(...unreadable);
       found.memos.push(
         ...memos.filter(({ content, tags }) => matchesAll(words, [content, ...tags])),
       );
-      if (found.memos.length >= limit) break;
+      if (found.memos.length >= limit) {
+        // Looking for one more match to be sure could mean reading every memo.
+        mayHaveMore = found.memos.length > limit || !last;
+        break;
+      }
     }
-    return { ...found, memos: found.memos.slice(0, limit) };
+    return { ...found, memos: found.memos.slice(0, limit), mayHaveMore };
   }
 
   /** Every tag in use, the most used first. Decrypts every memo, because Redis only has hashes. */
@@ -255,12 +265,13 @@ export class MemoStore {
     return { tags, unreadable };
   }
 
-  /** Every memo, or every memo with the tag, newest first and in batches. */
-  async *#scan(tag?: string): AsyncGenerator<Memos> {
+  /** Every memo, or every memo with the tag, newest first and in batches. `last` marks the final one. */
+  async *#scan(tag?: string): AsyncGenerator<Memos & { last: boolean }> {
     // All ids at once, so memos saved or deleted meanwhile do not shift the next batch.
     const ids = (await this.#newest(this.#listKeys(tag))).map(({ id }) => id);
     for (let start = 0; start < ids.length; start += SCAN_BATCH_SIZE) {
-      yield this.#readAll(ids.slice(start, start + SCAN_BATCH_SIZE), tag);
+      const end = start + SCAN_BATCH_SIZE;
+      yield { ...(await this.#readAll(ids.slice(start, end), tag)), last: end >= ids.length };
     }
   }
 
