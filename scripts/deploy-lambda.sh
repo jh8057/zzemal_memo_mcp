@@ -33,8 +33,12 @@ env_value() { node --env-file=.env -p 'process.env[process.argv[1]] ?? ""' "$1";
 REDIS_URL="$(env_value REDIS_URL)"
 MEMO_ENCRYPTION_KEY="$(env_value MEMO_ENCRYPTION_KEY)"
 MEMO_PREVIOUS_ENCRYPTION_KEY="$(env_value MEMO_PREVIOUS_ENCRYPTION_KEY)"
+RATE_LIMIT_PER_MINUTE="$(env_value RATE_LIMIT_PER_MINUTE)"
 [[ "$REDIS_URL" == rediss://* ]] || die '.env의 REDIS_URL이 rediss://로 시작하지 않습니다.'
 [ -n "$MEMO_ENCRYPTION_KEY" ] || die '.env에 MEMO_ENCRYPTION_KEY가 없습니다.'
+# The server would refuse to start with it, after the deploy.
+[[ "$RATE_LIMIT_PER_MINUTE" =~ ^([1-9][0-9]{0,8})?$ ]] ||
+  die '.env의 RATE_LIMIT_PER_MINUTE는 1부터 999999999까지의 정수여야 합니다.'
 
 # Only what the server needs to run: no .env, tests or development packages.
 stage="$(mktemp -d)"
@@ -57,12 +61,16 @@ settings=(
 if [ -n "$MEMO_PREVIOUS_ENCRYPTION_KEY" ]; then
   settings+=(--env "MEMO_PREVIOUS_ENCRYPTION_KEY=$MEMO_PREVIOUS_ENCRYPTION_KEY")
 fi
+if [ -n "$RATE_LIMIT_PER_MINUTE" ]; then
+  settings+=(--env "RATE_LIMIT_PER_MINUTE=$RATE_LIMIT_PER_MINUTE")
+fi
 
 echo "AWS Lambda($REGION)에 올리는 중..."
 if domain="$(endpoint_domain 2>/dev/null)"; then
-  # Left out, it would stay from an earlier deploy during a key change. The AWS CLI refuses
-  # --unset-env when it creates the function.
+  # Left out, these would stay from an earlier deploy, such as during a key change. The AWS CLI
+  # refuses --unset-env when it creates the function.
   [ -n "$MEMO_PREVIOUS_ENCRYPTION_KEY" ] || settings+=(--unset-env MEMO_PREVIOUS_ENCRYPTION_KEY)
+  [ -n "$RATE_LIMIT_PER_MINUTE" ] || settings+=(--unset-env RATE_LIMIT_PER_MINUTE)
   deploy --code "$stage" "${settings[@]}" --env "PUBLIC_HOST=$domain"
 else
   # A mistake must not become expensive: two copies of the server are the lowest limit there is.
