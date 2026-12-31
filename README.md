@@ -124,13 +124,13 @@ npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나�
    aws login
    ```
 
-4. 배포합니다. `.env`의 `REDIS_URL`과 `MEMO_ENCRYPTION_KEY`를 함께 올립니다. 올리기 전에 Redis 연결을, 올린 뒤에 서버가 켜졌는지와 로그인 안내 헤더가 오는지를 확인합니다. 끝나면 [AI에 넣을 주소](#ai-연결)가 나옵니다.
+4. 배포합니다. `.env`의 `REDIS_URL`과 `MEMO_ENCRYPTION_KEY`를, 있으면 `MEMO_PREVIOUS_ENCRYPTION_KEY`와 `RATE_LIMIT_PER_MINUTE`도 함께 올립니다. 올리기 전에 Redis 연결을, 올린 뒤에 서버가 켜졌는지와 로그인 안내 헤더가 오는지를 확인합니다. 끝나면 [AI에 넣을 주소](#ai-연결)가 나옵니다.
 
    ```sh
    ./scripts/deploy-lambda.sh
    ```
 
-코드나 `.env`를 바꾼 뒤에는 같은 명령을 다시 실행합니다. 주소는 바뀌지 않습니다. `main`에 머지해도 자동으로 배포되지는 않습니다.
+코드나 `.env`를 바꾼 뒤에는 같은 명령을 다시 실행합니다. `.env`에서 지운 선택 설정은 서버에서도 지워집니다. 주소는 바뀌지 않습니다. `main`에 머지해도 자동으로 배포되지는 않습니다.
 이름과 지역은 `MEMO_LAMBDA_NAME`, `MEMO_LAMBDA_REGION` 환경 변수로 바꿉니다.
 요청이 없으면 서버가 꺼지고, 다음 요청 때 새로 켜집니다. 서버는 동시에 2대까지만 켜지게 해 두었습니다.
 비밀값은 Lambda의 환경 변수에 저장되므로, 이 AWS 계정에서 함수 설정을 볼 수 있는 사람은 읽을 수 있습니다.
