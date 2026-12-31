@@ -10,6 +10,7 @@ import { downloadBackup } from '../src/backup-client.js';
 import { backupLines, parseBackup } from '../src/backup-format.js';
 import { CardStore } from '../src/card-store.js';
 import { createHttpServer } from '../src/http.js';
+import { checkKeys } from '../src/key-check.js';
 import type { MemoCipher } from '../src/memo-cipher.js';
 import { MemoStore } from '../src/memo-store.js';
 import { OAuthStore } from '../src/oauth-store.js';
@@ -87,7 +88,7 @@ test('backs up through the server and restores after everything is lost', async 
   expect(text).not.toContain('비밀');
 
   await db.redis.del(await db.keys());
-  expect(await restoreBackup(parseBackup(text), store, prompts, cards)).toEqual({
+  expect(await restoreBackup(parseBackup(text), db.redis, cipher, db.prefix)).toEqual({
     memos: { restored: 102, skipped: 0 },
     prompts: { restored: 1, skipped: 0 },
     cards: { restored: 1, skipped: 0 },
@@ -153,7 +154,7 @@ test('restore keeps existing prompts and brings back only missing ones', async (
   await prompts.delete('lost');
   const changed = await prompts.save('kept', 'new', true);
 
-  expect((await restoreBackup(backup, store, prompts, cards)).prompts).toEqual({ restored: 1, skipped: 1 });
+  expect((await restoreBackup(backup, db.redis, cipher, db.prefix)).prompts).toEqual({ restored: 1, skipped: 1 });
   expect((await prompts.list()).prompts).toEqual([changed, lost]);
 });
 
@@ -167,7 +168,7 @@ test('restores a backup from before prompts and cards existed', async () => {
     '',
   ].join('\n');
   await db.redis.del(await db.keys());
-  await restoreBackup(parseBackup(text), store, prompts, cards);
+  await restoreBackup(parseBackup(text), db.redis, cipher, db.prefix);
   expect((await store.list(10)).memos).toEqual([memo]);
 });
 
@@ -180,15 +181,41 @@ test('restore writes nothing, not even memos, when one prompt or card cannot be 
 
   const [a, b] = backup.prompts;
   const swapped = { ...backup, prompts: [a!, { ...b!, data: a!.data }] };
-  await expect(restoreBackup(swapped, store, prompts, cards)).rejects.toThrow('could not be decrypted');
+  await expect(restoreBackup(swapped, db.redis, cipher, db.prefix)).rejects.toThrow('could not be decrypted');
   await cards.save({ question: 'q', answer: 'a' });
   const [card] = parseBackup(await backupText()).cards;
   await db.redis.del(await db.keys());
   const badCard = { ...backup, cards: [{ ...card!, data: a!.data }] };
-  await expect(restoreBackup(badCard, store, prompts, cards)).rejects.toThrow('could not be decrypted');
+  await expect(restoreBackup(badCard, db.redis, cipher, db.prefix)).rejects.toThrow('could not be decrypted');
   const lostMemo = { ...backup, memos: [{ ...backup.memos[0]!, data: a!.data }] };
-  await expect(restoreBackup(lostMemo, store, prompts, cards)).rejects.toThrow('could not be decrypted');
+  await expect(restoreBackup(lostMemo, db.redis, cipher, db.prefix)).rejects.toThrow('could not be decrypted');
   expect(await db.keys()).toEqual([]);
+});
+
+test('a restore with a wrong key does not lock out the right one', async () => {
+  const memo = await store.save('memo');
+  const backup = parseBackup(await backupText());
+  await db.redis.del(await db.keys());
+
+  await expect(restoreBackup(backup, db.redis, randomCipher(), db.prefix)).rejects.toThrow(
+    'could not be decrypted',
+  );
+  expect(await db.keys()).toEqual([]);
+  await restoreBackup(backup, db.redis, cipher, db.prefix);
+  expect((await store.list(10)).memos).toEqual([memo]);
+});
+
+test('restore refuses a key that this Redis was not used with, even if it fits the backup', async () => {
+  await store.save('memo');
+  const backup = parseBackup(await backupText());
+  await db.redis.del(await db.keys());
+  await checkKeys(db.redis, randomCipher(), db.prefix);
+  const before = await db.dump();
+
+  await expect(restoreBackup(backup, db.redis, cipher, db.prefix)).rejects.toThrow(
+    'is not the key this Redis was used with before',
+  );
+  expect(await db.dump()).toBe(before);
 });
 
 test('an empty notebook has a valid, empty backup', async () => {
