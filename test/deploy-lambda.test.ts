@@ -15,6 +15,12 @@ case "$2 $3" in
   deploy*) printf '%s\\n' "$@" '---' >> "$FAKE_DIR/deploys"; touch "$FAKE_DIR/exists" ;;
   get-web-function-endpoint*) [ -e "$FAKE_DIR/exists" ] && echo memo.invalid ;;
 esac`;
+/** Refuses the encryption keys while the file wrong-keys exists. */
+const FAKE_NPM = `#!/usr/bin/env bash
+if [ "$*" = 'run --silent check-keys' ] && [ -e "$FAKE_DIR/wrong-keys" ]; then
+  echo 'the reason' >&2
+  exit 1
+fi`;
 const FAKE_CURL = `#!/usr/bin/env bash
 case "$*" in
   */healthz) printf ok ;;
@@ -28,7 +34,7 @@ beforeEach(async () => {
   await mkdir(join(directory, 'bin'));
   await cp('scripts', join(directory, 'scripts'), { recursive: true });
   for (const file of ['package.json', 'package-lock.json']) await cp(file, join(directory, file));
-  const programs = { aws: FAKE_AWS, curl: FAKE_CURL, npm: '#!/usr/bin/env bash' };
+  const programs = { aws: FAKE_AWS, curl: FAKE_CURL, npm: FAKE_NPM };
   for (const [name, script] of Object.entries(programs)) {
     await writeFile(join(directory, 'bin', name), script, { mode: 0o755 });
   }
@@ -92,4 +98,15 @@ test('deploys nothing with a rate limit that the server would refuse', async () 
     expect(stderr).toContain('RATE_LIMIT_PER_MINUTE');
     expect(deploys).toEqual([]);
   }
+});
+
+test('deploys nothing with encryption keys that the server would refuse', async () => {
+  await writeFile(join(directory, 'wrong-keys'), '');
+  const refused = await deploy(REQUIRED);
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toContain('the reason');
+  expect(refused.deploys).toEqual([]);
+
+  await rm(join(directory, 'wrong-keys'));
+  expect(await deploy(REQUIRED)).toMatchObject({ status: 0, stderr: '' });
 });
