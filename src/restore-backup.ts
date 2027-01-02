@@ -1,18 +1,21 @@
 import type { Backup } from './backup-format.js';
-import type { CardStore } from './card-store.js';
-import type { MemoStore } from './memo-store.js';
-import type { PromptStore } from './prompt-store.js';
+import { CardStore } from './card-store.js';
+import { checkKeys } from './key-check.js';
+import type { MemoCipher } from './memo-cipher.js';
+import { MemoStore } from './memo-store.js';
+import { PromptStore } from './prompt-store.js';
+import type { Redis } from './redis.js';
 
 /** Writes nothing unless the configured keys can decrypt the whole backup. */
-export async function restoreBackup(
-  backup: Backup,
-  store: MemoStore,
-  prompts: PromptStore,
-  cards: CardStore,
-) {
-  // Memos are checked by their own import, which runs before anything else is written.
+export async function restoreBackup(backup: Backup, redis: Redis, cipher: MemoCipher, prefix = '') {
+  const store = new MemoStore(redis, cipher, { prefix });
+  const prompts = new PromptStore(redis, cipher, { prefix });
+  const cards = new CardStore(redis, cipher, { prefix });
+  store.checkRecords(backup.memos);
   prompts.checkRecords(backup.prompts);
   cards.checkRecords(backup.cards);
+  // Only now: an empty Redis remembers the first key it sees, and would then refuse the right one.
+  await checkKeys(redis, cipher, prefix);
   return {
     memos: await store.importRecords(backup.memos),
     prompts: await prompts.importRecords(backup.prompts),

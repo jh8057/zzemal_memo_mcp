@@ -328,13 +328,18 @@ export class MemoStore {
     }
   }
 
+  /** Throws unless the configured keys can decrypt every memo. */
+  checkRecords(records: MemoRecord[]): void {
+    for (const { id, data, keyVersion } of records) this.#cipher.decrypt(id, { data, keyVersion });
+  }
+
   /**
    * Adds memos from a backup and leaves existing ones as they are, so it is safe to run again.
    * Memos in the trash come back as they were in the backup.
    * Writes nothing unless the configured keys can decrypt every memo.
    */
   async importRecords(records: MemoRecord[]): Promise<{ restored: number; skipped: number }> {
-    for (const { id, data, keyVersion } of records) this.#cipher.decrypt(id, { data, keyVersion });
+    this.checkRecords(records);
 
     let restored = 0;
     for (const record of records) {
