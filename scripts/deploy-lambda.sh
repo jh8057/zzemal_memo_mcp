@@ -47,6 +47,8 @@ echo '빌드하는 중...'
 npm ci --loglevel=error --no-audit --no-fund >/dev/null
 # Finds a wrong address or password now, instead of after the deploy.
 api_keys="$(npm run --silent api-key -- list)" || die 'Redis에 연결하지 못했습니다. .env의 REDIS_URL을 확인하세요.'
+# The server would refuse to start with a wrong key, after the deploy replaced the working one.
+npm run --silent check-keys || die '.env의 암호화 키로는 서버가 켜지지 않아 배포하지 않았습니다. 위의 이유를 확인하세요.'
 npm run --silent build -- --outDir "$stage/dist"
 cp package.json package-lock.json "$stage/"
 (cd "$stage" && npm ci --loglevel=error --no-audit --no-fund --omit=dev --ignore-scripts >/dev/null)

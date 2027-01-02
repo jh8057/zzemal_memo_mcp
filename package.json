@@ -10,6 +10,7 @@
     "backup": "tsx src/commands/backup.ts",
     "restore": "tsx --env-file-if-exists=.env src/commands/restore.ts",
     "rotate-key": "tsx --env-file-if-exists=.env src/commands/rotate-key.ts",
+    "check-keys": "tsx --env-file-if-exists=.env src/commands/check-keys.ts",
     "usage": "tsx --env-file-if-exists=.env src/commands/usage.ts",
     "typecheck": "tsc"
   },

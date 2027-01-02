@@ -48,7 +48,7 @@ npm run typecheck
 npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나면 그 키만 지웁니다
 ```
 
-환경 변수는 저장소 폴더의 `.env` 파일에 적어도 됩니다. `npm run`의 `dev`, `start`, `api-key`, `restore`, `rotate-key`, `usage`가 이 파일을 읽고, 셸에 설정한 값이 있으면 그 값을 먼저 씁니다.
+환경 변수는 저장소 폴더의 `.env` 파일에 적어도 됩니다. `npm run`의 `dev`, `start`, `api-key`, `restore`, `rotate-key`, `check-keys`, `usage`가 이 파일을 읽고, 셸에 설정한 값이 있으면 그 값을 먼저 씁니다.
 `npm test`는 `.env`를 읽지 않으므로 Upstash에 쓰지 않습니다. 셸에서 `REDIS_URL`을 Upstash 주소로 `export`한 채 테스트하지는 마세요.
 
 | 환경 변수 | 기본값 |
@@ -124,7 +124,7 @@ npm test           # 실제 Redis에 임의의 키 접두사로 쓰고, 끝나�
    aws login
    ```
 
-4. 배포합니다. `.env`의 `REDIS_URL`과 `MEMO_ENCRYPTION_KEY`를, 있으면 `MEMO_PREVIOUS_ENCRYPTION_KEY`와 `RATE_LIMIT_PER_MINUTE`도 함께 올립니다. 올리기 전에 Redis 연결을, 올린 뒤에 서버가 켜졌는지와 로그인 안내 헤더가 오는지를 확인합니다. 끝나면 [AI에 넣을 주소](#ai-연결)가 나옵니다.
+4. 배포합니다. `.env`의 `REDIS_URL`과 `MEMO_ENCRYPTION_KEY`를, 있으면 `MEMO_PREVIOUS_ENCRYPTION_KEY`와 `RATE_LIMIT_PER_MINUTE`도 함께 올립니다. 올리기 전에 Redis 연결과 암호화 키가 맞는지를, 올린 뒤에 서버가 켜졌는지와 로그인 안내 헤더가 오는지를 확인합니다. 끝나면 [AI에 넣을 주소](#ai-연결)가 나옵니다.
 
    ```sh
    ./scripts/deploy-lambda.sh
